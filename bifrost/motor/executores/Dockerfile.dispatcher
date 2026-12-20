@@ -1,0 +1,5 @@
+FROM public.ecr.aws/lambda/python:3.12@sha256:48bd13aec8f91f8f65b5d241ebef65cba934e87cfa5a503431085e623f32189d
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN pip install --no-cache-dir --no-compile 'PyMySQL[rsa]==1.2.4'
+COPY --chmod=755 bifrost/ /var/task/bifrost/
+CMD ["bifrost.motor.executores.lambda.dispatcher.lambda_handler"]

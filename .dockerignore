@@ -1,0 +1,8 @@
+**
+!bifrost/
+!bifrost/__init__.py
+!bifrost/motor/
+!bifrost/motor/__init__.py
+!bifrost/motor/executores/
+!bifrost/motor/executores/**
+**/__pycache__/

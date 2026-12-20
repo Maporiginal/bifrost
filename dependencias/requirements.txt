@@ -1,0 +1,9 @@
+boto3>=1.42,<2
+psycopg2-binary>=2.9,<3
+PyMySQL>=1.1,<2
+google-cloud-bigquery>=3.25,<4
+google-auth>=2.38,<3
+pyarrow>=23,<24
+customtkinter>=5.2,<6
+python-dotenv>=1,<2
+PyYAML>=6,<7

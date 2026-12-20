@@ -1,0 +1,307 @@
+variable "iam_environment" {
+  type = string
+  default = "prod"
+}
+
+variable "scheduler_role" { type = string }
+variable "step_role" { type = string }
+variable "lambda_role" { type = string }
+variable "sns_topic_arn" {
+  type = string
+  default = ""
+}
+
+terraform {
+  required_version = ">= 1.10"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = ">= 5.0, < 7.0"
+    }
+  }
+  backend "s3" {}
+}
+
+variable "pipeline_permissions_json" { type = string }
+variable "shared_aws_region" { type = string }
+variable "regional_bootstrap_enabled" {
+  type    = bool
+  default = false
+}
+
+provider "aws" {
+  region = var.shared_aws_region
+}
+
+data "aws_caller_identity" "current" {}
+
+locals {
+  pipelines = jsondecode(var.pipeline_permissions_json)
+  secrets = distinct(flatten([
+    for pipeline in local.pipelines : [
+      "arn:aws:secretsmanager:${pipeline.source.secret_region}:${data.aws_caller_identity.current.account_id}:secret:${pipeline.source.secret_name}-*",
+      "arn:aws:secretsmanager:${pipeline.bigquery.credentials_secret_region}:${data.aws_caller_identity.current.account_id}:secret:${pipeline.bigquery.credentials_secret}-*",
+      "arn:aws:secretsmanager:${pipeline.control.mysql_secret_region}:${data.aws_caller_identity.current.account_id}:secret:${pipeline.control.mysql_secret}-*"
+    ]
+  ]))
+  object_arns = distinct(flatten([
+    for pipeline in local.pipelines : [
+      "arn:aws:s3:::${pipeline.storage.bucket}/bifrost/${pipeline.environment}/${pipeline.pipeline_id}/*"
+    ]
+  ]))
+  bucket_arns = distinct([
+    for pipeline in local.pipelines : "arn:aws:s3:::${pipeline.storage.bucket}"
+  ])
+  prefixes = distinct(flatten([
+    for pipeline in local.pipelines : [
+      "bifrost/${pipeline.environment}/${pipeline.pipeline_id}/*"
+    ]
+  ]))
+  sns_arn = var.sns_topic_arn
+  lambda_arns = distinct(flatten([
+    for pipeline in local.pipelines : concat(
+      [
+        "arn:aws:lambda:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:function:bifrost-${replace(pipeline.pipeline_id, "_", "-")}-pipeline-control-${pipeline.environment}",
+        "arn:aws:lambda:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:function:bifrost-regional-dispatch-${pipeline.environment}-${pipeline.aws_region}"
+      ],
+      pipeline.execution_mode == "INCREMENTAL" ? [
+        "arn:aws:lambda:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:function:bifrost-${replace(pipeline.pipeline_id, "_", "-")}-extract-incremental-${pipeline.environment}",
+        "arn:aws:lambda:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:function:bifrost-${replace(pipeline.pipeline_id, "_", "-")}-load-incremental-${pipeline.environment}"
+      ] : []
+    )
+  ]))
+  glue_arns = distinct([
+    for pipeline in local.pipelines : "arn:aws:glue:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:job/bifrost-${replace(pipeline.pipeline_id, "_", "-")}-full-${pipeline.environment}"
+  ])
+  regional_keys = distinct([
+    for pipeline in local.pipelines : "${pipeline.environment}|${pipeline.aws_region}"
+  ])
+  pipeline_flow_arns = distinct([
+    for pipeline in local.pipelines : "arn:aws:states:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:stateMachine:bifrost-${replace(pipeline.pipeline_id, "_", "-")}-flow-${pipeline.environment}"
+  ])
+  pipeline_execution_arns = distinct([
+    for pipeline in local.pipelines : "arn:aws:states:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:execution:bifrost-${replace(pipeline.pipeline_id, "_", "-")}-flow-${pipeline.environment}:*"
+  ])
+  stepfunctions_sync_event_arns = distinct([
+    for pipeline in local.pipelines : "arn:aws:events:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:rule/StepFunctionsGetEventsForStepFunctionsExecutionRule"
+  ])
+  regional_flow_arns = distinct([
+    for chave_regional in local.regional_keys : "arn:aws:states:${split("|", chave_regional)[1]}:${data.aws_caller_identity.current.account_id}:stateMachine:bifrost-regional-flow-${split("|", chave_regional)[0]}-${split("|", chave_regional)[1]}"
+  ])
+  regional_start_permissions = [
+    for chave_regional in local.regional_keys : {
+      Effect = "Allow"
+      Action = ["states:StartExecution"]
+      Resource = [
+        for pipeline in local.pipelines : "arn:aws:states:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:stateMachine:bifrost-${replace(pipeline.pipeline_id, "_", "-")}-flow-${pipeline.environment}"
+        if "${pipeline.environment}|${pipeline.aws_region}" == chave_regional
+      ]
+      Condition = { StringEquals = { "aws:RequestedRegion" = split("|", chave_regional)[1] } }
+    }
+  ]
+  regional_bootstrap_permissions = var.regional_bootstrap_enabled ? [
+    for chave_regional in local.regional_keys : {
+      Effect = "Allow"
+      Action = ["states:StartExecution"]
+      Resource = [
+        for pipeline in local.pipelines : "arn:aws:states:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:stateMachine:bifrost-${replace(pipeline.pipeline_id, "_", "-")}-flow-${pipeline.environment}"
+        if "${pipeline.environment}|${pipeline.aws_region}" == chave_regional
+      ]
+      Condition = {
+        ArnEquals = {
+          "lambda:SourceFunctionArn" = "arn:aws:lambda:${split("|", chave_regional)[1]}:${data.aws_caller_identity.current.account_id}:function:bifrost-regional-dispatch-${split("|", chave_regional)[0]}-${split("|", chave_regional)[1]}"
+        }
+      }
+    }
+  ] : []
+  regional_dispatcher_arns = distinct([
+    for pipeline in local.pipelines : "arn:aws:lambda:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:function:bifrost-regional-dispatch-${pipeline.environment}-${pipeline.aws_region}"
+  ])
+  glue_event_arns = distinct([
+    for pipeline in local.pipelines : "arn:aws:events:${pipeline.aws_region}:${data.aws_caller_identity.current.account_id}:rule/StepFunctionsGetEventsForGlueJobRule"
+  ])
+  lambda_permission_groups = {
+    secrets = { action = ["secretsmanager:GetSecretValue"], resources = local.secrets }
+    flows   = { action = ["states:ListExecutions"], resources = local.pipeline_flow_arns }
+    glue    = { action = ["glue:GetJobRuns"], resources = local.glue_arns }
+    objects = { action = ["s3:GetObject", "s3:PutObject"], resources = local.object_arns }
+  }
+  step_permission_groups = {
+    lambda     = { action = ["lambda:InvokeFunction"], resources = local.lambda_arns }
+    executions = { action = ["states:DescribeExecution", "states:StopExecution"], resources = local.pipeline_execution_arns }
+    glue       = { action = ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns", "glue:BatchStopJobRun"], resources = local.glue_arns }
+  }
+  lambda_managed_documents = merge(merge([
+    for nome, grupo in local.lambda_permission_groups : {
+      for indice, recursos in chunklist(sort(grupo.resources), 20) :
+      "${nome}-${indice}" => jsonencode({
+        Version = "2012-10-17"
+        Statement = [{ Effect = "Allow", Action = grupo.action, Resource = recursos }]
+      })
+    }
+  ]...), {
+    for indice, prefixos in chunklist(sort(local.prefixes), 20) :
+    "list-${indice}" => jsonencode({
+      Version = "2012-10-17"
+      Statement = [{ Effect = "Allow", Action = ["s3:ListBucket"], Resource = local.bucket_arns,
+        Condition = { StringLike = { "s3:prefix" = prefixos } } }]
+    })
+  }, merge([
+    for indice, permissao in local.regional_bootstrap_permissions : {
+      for parte, recursos in chunklist(sort(permissao.Resource), 20) :
+      "bootstrap-${indice}-${parte}" => jsonencode({
+        Version = "2012-10-17"
+        Statement = [merge(permissao, { Resource = recursos })]
+      })
+    }
+  ]...))
+  step_managed_documents = merge(merge([
+    for nome, grupo in local.step_permission_groups : {
+      for indice, recursos in chunklist(sort(grupo.resources), 20) :
+      "${nome}-${indice}" => jsonencode({
+        Version = "2012-10-17"
+        Statement = [{ Effect = "Allow", Action = grupo.action, Resource = recursos }]
+      })
+    }
+  ]...), merge([
+    for indice, permissao in local.regional_start_permissions : {
+      for parte, recursos in chunklist(sort(permissao.Resource), 20) :
+      "start-${indice}-${parte}" => jsonencode({
+        Version = "2012-10-17"
+        Statement = [merge(permissao, { Resource = recursos })]
+      })
+    }
+  ]...))
+}
+
+resource "aws_iam_role" "lambda_jobs" {
+  name = var.iam_environment == "dev" ? "${var.lambda_role}-dev" : var.lambda_role
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+  tags = { framework = "bifrost" }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_basic" {
+  role       = aws_iam_role.lambda_jobs.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_vpc" {
+  role       = aws_iam_role.lambda_jobs.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
+resource "aws_iam_policy" "lambda_bifrost" {
+  for_each = local.lambda_managed_documents
+  name     = "bifrost-lambda-${var.iam_environment == "dev" ? "dev-" : ""}${each.key}"
+  policy   = each.value
+  tags     = { framework = "bifrost" }
+  lifecycle {
+    precondition {
+      condition     = length(each.value) <= 6144
+      error_message = "Política IAM Lambda excede 6144 caracteres; reduza o tamanho dos grupos."
+    }
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_bifrost" {
+  for_each   = aws_iam_policy.lambda_bifrost
+  role       = aws_iam_role.lambda_jobs.name
+  policy_arn = each.value.arn
+}
+
+resource "aws_iam_role_policy" "pipelines" {
+  count = local.sns_arn == "" ? 0 : 1
+  name = "bifrost-pipelines"
+  role = aws_iam_role.lambda_jobs.id
+  depends_on = [aws_iam_role_policy_attachment.lambda_bifrost]
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = ["sns:Publish"], Resource = local.sns_arn }]
+  })
+}
+
+output "role_arn" { value = aws_iam_role.lambda_jobs.arn }
+
+resource "aws_iam_role" "step_functions_jobs" {
+  name = var.iam_environment == "dev" ? "${var.step_role}-dev" : var.step_role
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "states.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+  tags = { framework = "bifrost" }
+}
+
+resource "aws_iam_policy" "step_bifrost" {
+  for_each = local.step_managed_documents
+  name     = "bifrost-step-${var.iam_environment == "dev" ? "dev-" : ""}${each.key}"
+  policy   = each.value
+  tags     = { framework = "bifrost" }
+  lifecycle {
+    precondition {
+      condition     = length(each.value) <= 6144
+      error_message = "Política IAM Step Functions excede 6144 caracteres; reduza o tamanho dos grupos."
+    }
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "step_bifrost" {
+  for_each   = aws_iam_policy.step_bifrost
+  role       = aws_iam_role.step_functions_jobs.name
+  policy_arn = each.value.arn
+}
+
+resource "aws_iam_role_policy" "step_functions_pipelines" {
+  count = length(local.pipelines) > 0 ? 1 : 0
+  name  = "bifrost-pipelines"
+  role  = aws_iam_role.step_functions_jobs.id
+  depends_on = [aws_iam_role_policy_attachment.step_bifrost]
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      length(local.stepfunctions_sync_event_arns) == 0 ? [] : [{ Effect = "Allow", Action = ["events:PutRule", "events:PutTargets", "events:DescribeRule"], Resource = local.stepfunctions_sync_event_arns }],
+      length(local.regional_flow_arns) == 0 ? [] : [{ Effect = "Allow", Action = ["states:DescribeStateMachine"], Resource = local.regional_flow_arns }],
+      length(local.glue_event_arns) == 0 ? [] : [{ Effect = "Allow", Action = ["events:PutRule", "events:PutTargets", "events:DescribeRule"], Resource = local.glue_event_arns }]
+    )
+  })
+}
+
+resource "aws_iam_role" "scheduler_jobs" {
+  name = var.iam_environment == "dev" ? "${var.scheduler_role}-dev" : var.scheduler_role
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "scheduler.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+  tags = { framework = "bifrost" }
+}
+
+resource "aws_iam_role_policy" "scheduler_pipelines" {
+  count = length(local.pipelines) > 0 ? 1 : 0
+  name  = "bifrost-pipelines"
+  role  = aws_iam_role.scheduler_jobs.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      length(local.regional_flow_arns) == 0 ? [] : [
+        { Effect = "Allow", Action = ["states:StartExecution"], Resource = local.regional_flow_arns }
+      ],
+      length(local.regional_dispatcher_arns) > 0 ? [
+        { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = local.regional_dispatcher_arns }
+      ] : []
+    )
+  })
+}
+
+output "step_functions_role_arn" { value = aws_iam_role.step_functions_jobs.arn }
+output "scheduler_role_arn" { value = aws_iam_role.scheduler_jobs.arn }
+
+moved {
+  from = aws_iam_role_policy.pipelines
+  to = aws_iam_role_policy.pipelines[0]
+}

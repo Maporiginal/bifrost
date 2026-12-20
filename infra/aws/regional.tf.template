@@ -1,0 +1,131 @@
+variable "scheduler_role" { type = string }
+variable "step_role" { type = string }
+variable "lambda_role" { type = string }
+variable "sns_topic_arn" {
+  type = string
+  default = ""
+}
+
+terraform {
+  required_version = ">= 1.10"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = ">= 5.0, < 7.0"
+    }
+  }
+  backend "s3" {}
+}
+
+variable "aws_region" { type = string }
+variable "environment" { type = string }
+variable "image_uri" { type = string }
+variable "subnet_id" { type = string }
+variable "security_group_id" { type = string }
+variable "mysql_secret" { type = string }
+variable "mysql_secret_region" { type = string }
+variable "mysql_database" { type = string }
+variable "schedule_state" {
+  type    = string
+  default = "DISABLED"
+}
+
+provider "aws" {
+  region = var.aws_region
+}
+
+data "aws_caller_identity" "current" {}
+data "aws_iam_role" "lambda_shared" { name = var.environment == "dev" ? "${var.lambda_role}-dev" : var.lambda_role }
+data "aws_iam_role" "scheduler_shared" { name = var.environment == "dev" ? "${var.scheduler_role}-dev" : var.scheduler_role }
+data "aws_iam_role" "step_functions_shared" { name = var.environment == "dev" ? "${var.step_role}-dev" : var.step_role }
+
+locals {
+  dispatcher_name = "bifrost-regional-dispatch-${var.environment}-${var.aws_region}"
+  sns_topic_arn   = var.sns_topic_arn
+}
+
+resource "aws_ecr_repository" "runtime" {
+  name                 = "bifrost-regional-runtime-${var.environment}"
+  image_tag_mutability = "IMMUTABLE"
+  image_scanning_configuration { scan_on_push = true }
+  tags = { framework = "bifrost", environment = var.environment, region = var.aws_region }
+}
+
+resource "aws_lambda_function" "dispatcher" {
+  function_name = local.dispatcher_name
+  role          = data.aws_iam_role.lambda_shared.arn
+  package_type  = "Image"
+  image_uri     = var.image_uri
+  image_config { command = ["bifrost.motor.executores.lambda.dispatcher.lambda_handler"] }
+  timeout     = 120
+  memory_size = 512
+  vpc_config {
+    subnet_ids         = [var.subnet_id]
+    security_group_ids = [var.security_group_id]
+  }
+  environment {
+    variables = {
+      MYSQL_SECRET_NAME   = var.mysql_secret
+      MYSQL_SECRET_REGION = var.mysql_secret_region
+      MYSQL_DATABASE      = var.mysql_database
+      BIFROST_ENVIRONMENT = var.environment
+      SNS_ARN             = local.sns_topic_arn
+    }
+  }
+  tags = { framework = "bifrost", environment = var.environment, region = var.aws_region }
+}
+
+resource "aws_scheduler_schedule" "regional" {
+  name                = "bifrost-regional-cycle-${var.environment}"
+  state               = var.schedule_state
+  schedule_expression = "cron(0/20 * * * ? *)"
+  schedule_expression_timezone = "UTC"
+  flexible_time_window { mode = "OFF" }
+  target {
+    arn      = aws_sfn_state_machine.regional.arn
+    role_arn = data.aws_iam_role.scheduler_shared.arn
+    input    = replace(replace(jsonencode({ action = "dispatch", scheduled_at = "<aws.scheduler.scheduled-time>" }), "\\u003c", "<"), "\\u003e", ">")
+  }
+}
+
+resource "aws_sfn_state_machine" "regional" {
+  name     = "bifrost-regional-flow-${var.environment}-${var.aws_region}"
+  role_arn = data.aws_iam_role.step_functions_shared.arn
+  definition = jsonencode({
+    StartAt = "Selecionar"
+    States = {
+      Selecionar = {
+        Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
+        Parameters = { FunctionName = aws_lambda_function.dispatcher.arn, "Payload.$" = "$" }
+        OutputPath = "$.Payload", Next = "ExecutarPipelines"
+      }
+      ExecutarPipelines = {
+        Type       = "Map", ItemsPath = "$.jobs", MaxConcurrency = 4
+        ResultPath = "$.results", Next = "Consolidar"
+        ItemProcessor = {
+          ProcessorConfig = { Mode = "INLINE" }
+          StartAt         = "Executar"
+          States = {
+            Executar = {
+              Type       = "Task", Resource = "arn:aws:states:::states:startExecution.sync:2"
+              Parameters = { "StateMachineArn.$" = "$.state_machine_arn", "Input.$" = "$.input" }
+              ResultPath = "$.execution", Next = "ResultadoDisponivel"
+              Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "Falha" }]
+            }
+            ResultadoDisponivel = { Type = "Choice", Choices = [{ Variable = "$.execution.Output[0].status", IsPresent = true, Next = "Sucesso" }], Default = "Ignorado" }
+            Sucesso             = { Type = "Pass", Parameters = { "pipeline_id.$" = "$.pipeline_id", "status.$" = "$.execution.Output[0].status" }, End = true }
+            Ignorado            = { Type = "Pass", Parameters = { "pipeline_id.$" = "$.pipeline_id", status = "SKIPPED" }, End = true }
+            Falha               = { Type = "Pass", Parameters = { "pipeline_id.$" = "$.pipeline_id", status = "FAILED", "error.$" = "$.error" }, End = true }
+          }
+        }
+      }
+      Consolidar = { Type = "Pass", Parameters = { "selected.$" = "$.jobs", "selection_failed.$" = "$.failed", "results.$" = "$.results" }, End = true }
+    }
+  })
+  tags = { framework = "bifrost", environment = var.environment, region = var.aws_region }
+}
+
+output "ecr_repository_url" { value = aws_ecr_repository.runtime.repository_url }
+output "dispatcher_arn" { value = aws_lambda_function.dispatcher.arn }
+output "scheduler_name" { value = aws_scheduler_schedule.regional.name }
+output "state_machine_arn" { value = aws_sfn_state_machine.regional.arn }

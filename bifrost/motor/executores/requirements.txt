@@ -1,0 +1,8 @@
+boto3>=1.42,<2
+psycopg2-binary>=2.9,<3
+PyMySQL>=1.1,<2
+google-cloud-bigquery==3.25.0
+google-auth>=2.38,<3
+pyarrow==23.0.1
+urllib3>=2.8.0,<3
+tzdata>=2025.1,<2027
