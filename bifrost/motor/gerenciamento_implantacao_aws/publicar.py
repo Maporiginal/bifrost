@@ -1437,6 +1437,22 @@ def registrar_pipeline_pendente(conexao, configuracao: dict, pipeline_id: str, e
         )
     registrar_cadastro(conexao, configuracao, executar_full, configuracao_registrada)
 
+    if configuracao_registrada is None:
+        selecao_full = configuracao.get("full", {}).get("table_selection")
+        tabelas = []
+        for tabela in configuracao["tables"]:
+            habilitada = selecao_full is None or tabela["name"] in selecao_full
+            tabelas.append((
+                habilitada, pipeline_id, configuracao["environment"],
+                configuracao["source"]["schema"], tabela["name"],
+            ))
+        with conexao.cursor() as cursor:
+            cursor.executemany(
+                "UPDATE tb_bifrost_controle_incremental SET full_enabled = %s "
+                "WHERE pipeline_id = %s AND environment = %s AND source_schema = %s AND table_name = %s",
+                tabelas,
+            )
+
 
 def consultar_estado_publicacao(sessao, configuracao: dict, bucket_dados: str, pipeline_id: str, regiao_aws: str):
     cliente_s3 = sessao.client("s3")

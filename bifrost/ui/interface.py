@@ -1,34 +1,17 @@
 """Janela de cadastro e publicação do framework de ingestão."""
-from bifrost.ambiente import obrigatorio, rede, resumo_publico, validar_conta_aws
+from bifrost.ambiente import obrigatorio, rede
 
 
-import json
 import os
 import re
-import subprocess
-import threading
-from datetime import datetime, timezone
-from difflib import get_close_matches
 from pathlib import Path
-from tkinter import BooleanVar, TclError, messagebox
+from tkinter import TclError, messagebox
 
 import customtkinter as ctk
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError, ProfileNotFound
-from google.cloud import bigquery
 
-from bifrost.motor.configuracao_pipeline import cadastro
-from bifrost.motor.configuracao_pipeline import modificar_regras_full_incremental
-from bifrost.motor.configuracao_pipeline import servicos as servicos_cadastro
 from bifrost.motor.configuracao_pipeline import catalogo as catalogo_origens
-from bifrost.motor.monitoramento_execucoes import ocorrencias
-from bifrost.motor.caminhos import comando_publicacao, comando_rollback
-from bifrost.motor.gerenciamento_implantacao_aws.implantacoes import conferir_conta, consultar_inventario, versao_atual
-from bifrost.motor.gerenciamento_implantacao_aws.regional import bucket_da_regiao
-from bifrost.motor.gerenciamento_implantacao_aws import descoberta_legado, previa_producao, publicar as publicador, troca_producao
 from bifrost.motor.configuracao_pipeline.catalogo import (
-    COLUNAS_CRIACAO as COLUNAS_CRIACAO, TIPOS_TEMPORAIS, colunas_watermark,
-    motivo_indisponibilidade, sugerir_coluna_watermark, validar_e_aplicar_selecao, tipo_coluna_temporal,
+    COLUNAS_CRIACAO as COLUNAS_CRIACAO,
 )
 
 

@@ -253,16 +253,30 @@ class TestFullReserva(unittest.TestCase):
         self.assertEqual(executor.submit.call_args_list[0].args[4], "projeto.staging._bifrost_full_pedidos_pedido123")
 
     def test_preparacao_full_aplica_selecao_antes_de_validar_paralelismo(self):
-        configuracao = {"tables": [{"name": "pedidos"}, {"name": "clientes"}],
-                        "full": {"table_selection": ["pedidos"], "max_parallel_tables": 9}}
+        pedidos = {"name": "pedidos", "full_enabled": 1}
+        configuracao = {
+            "tables": [
+                pedidos,
+                {"name": "clientes", "full_enabled": 0},
+                {"name": "itens", "full_enabled": None},
+                {"name": "entregas"},
+            ],
+            "full": {"table_selection": ["clientes"], "max_parallel_tables": 9},
+        }
         with self.assertRaisesRegex(ValueError, "max_parallel_tables deve estar entre 1 e 8"):
             full.preparar_tabelas_full(configuracao)
-        self.assertEqual(configuracao["tables"], [{"name": "pedidos"}])
+        self.assertEqual(configuracao["tables"], [pedidos])
 
     def test_preparacao_full_usa_paralelismo_padrao(self):
-        configuracao = {"tables": [{"name": "pedidos"}]}
+        pedidos = {"name": "pedidos", "full_enabled": 1}
+        configuracao = {"tables": [pedidos]}
         self.assertEqual(full.preparar_tabelas_full(configuracao), 8)
-        self.assertEqual(configuracao["tables"], [{"name": "pedidos"}])
+        self.assertEqual(configuracao["tables"], [pedidos])
+
+    def test_preparacao_full_bloqueia_catalogo_sem_tabelas_habilitadas(self):
+        configuracao = {"tables": [{"name": "pedidos", "full_enabled": 0}]}
+        with self.assertRaisesRegex(ValueError, "Nenhuma tabela habilitada para full"):
+            full.preparar_tabelas_full(configuracao)
 
     def test_falha_de_reserva_mantem_ordem_de_rollback_alerta_e_fechamento(self):
         conexao = MagicMock()
