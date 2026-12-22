@@ -68,7 +68,7 @@ def carregar_politicas(conexao, configuracao: dict) -> dict[str, dict]:
     with conexao.cursor(pymysql.cursors.DictCursor) as cursor:
         cursor.execute(
             "SELECT table_name, decision, watermark_column, changed_by, changed_at, "
-            "initialized_at, full_execution_id FROM tb_bifrost_controle_incremental "
+            "initialized_at, full_execution_id, full_enabled FROM tb_bifrost_controle_incremental "
             "WHERE pipeline_id = %s AND environment = %s AND source_schema = %s FOR UPDATE",
             identidade_pipeline(configuracao),
         )
@@ -94,8 +94,10 @@ def aplicar_politica(descoberta: dict, politica: dict | None) -> dict:
     tabela["incremental_ready"] = False
     tabela["decision"] = "PENDENTE"
     tabela["incremental_reason"] = "Aguardando decisão sobre incremental."
+    tabela["full_enabled"] = None
     if politica is None:
         return tabela
+    tabela["full_enabled"] = politica["full_enabled"]
     tabela["decision"] = politica["decision"]
     if politica["decision"] != "INCREMENTAL":
         if politica["decision"] == "SOMENTE_FULL":
@@ -157,7 +159,7 @@ def validar_selecao(conexao, configuracao: dict, selecao: dict) -> None:
         raise RuntimeError("Tabela aguarda um full validado após a escolha incremental.")
 
 
-def registrar_cadastro(conexao, configuracao: dict, executar_full: bool, configuracao_anterior: dict | None = None) -> None:
+def registrar_cadastro(conexao, configuracao: dict, executar_full: bool, configuracao_anterior: dict | None = None, *, somente_validar: bool = False) -> None:
     """O cadastro explícito define escolhas; repetições não invalidam o full anterior."""
     politicas = carregar_politicas(conexao, configuracao)
     anteriores = {}
@@ -180,6 +182,8 @@ def registrar_cadastro(conexao, configuracao: dict, executar_full: bool, configu
             continue
         if decisao == "INCREMENTAL" and executar_full is False:
             raise ValueError(f"{tabela['name']}: nova escolha incremental exige um full nesta publicação.")
+        if somente_validar:
+            continue
         with conexao.cursor() as cursor:
             cursor.execute(
                 "INSERT INTO tb_bifrost_controle_incremental "

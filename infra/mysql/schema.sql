@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS `tb_bifrost_controle_incremental` (
     changed_at DATETIME(6) NOT NULL,
     initialized_at DATETIME(6) NULL,
     full_execution_id CHAR(36) NULL,
+    full_enabled BOOLEAN NULL DEFAULT 0 COMMENT 'Indica se a tabela participa do full',
     PRIMARY KEY (pipeline_id, environment, source_schema, table_name),
     CONSTRAINT chk_bifrost_incremental_decision CHECK (
       (decision = 'INCREMENTAL' AND watermark_column IS NOT NULL AND watermark_column <> '')

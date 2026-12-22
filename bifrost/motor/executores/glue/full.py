@@ -376,10 +376,14 @@ def agendar_tabelas_full(executor, configuracao: dict, pedido_full: str, cliente
 
 
 def preparar_tabelas_full(configuracao: dict) -> int:
-    selecao_full = configuracao.get("full", {}).get("table_selection")
-    if selecao_full is not None:
-        configuracao["tables"] = selecionar_tabelas_full(configuracao["tables"], selecao_full)
-        logging.warning("Full limitado às %s tabelas selecionadas; as demais não serão reconstruídas.", len(configuracao["tables"]))
+    tabelas_selecionadas = []
+    for tabela in configuracao["tables"]:
+        if tabela.get("full_enabled") == 1:
+            tabelas_selecionadas.append(tabela)
+    if len(tabelas_selecionadas) == 0:
+        raise ValueError("Nenhuma tabela habilitada para full no MySQL de controle.")
+    configuracao["tables"] = tabelas_selecionadas
+    logging.warning("Seleção de full no MySQL: %s tabelas.", len(tabelas_selecionadas))
     maximo_tabelas = int(configuracao.get("full", {}).get("max_parallel_tables", 8))
     if maximo_tabelas < 1 or maximo_tabelas > 8:
         raise ValueError("full.max_parallel_tables deve estar entre 1 e 8.")

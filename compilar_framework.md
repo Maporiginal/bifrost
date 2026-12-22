@@ -75,7 +75,11 @@ Em publicações `dev`, Lambda, Step Functions e Scheduler usam papéis com sufi
 
 ## Configuração do full
 
-Na interface é possível selecionar tabelas para o full, independentemente do incremental, e escolher paralelismo de 1 a 8 tabelas, worker Glue, timeout de 1 a 240 minutos e margem de contagem. Cadastros antigos sem seleção explícita usam as tabelas descobertas; uma seleção explícita não inclui automaticamente tabelas novas e precisa conter ao menos uma tabela existente. A prévia mostra as tabelas excluídas.
+A interface permite escolher tabelas, paralelismo de 1 a 8, worker Glue, timeout de 1 a 240 minutos e margem de contagem. No motor modular, o Glue consulta a regra `full_enabled` no controle e lê do S3 os demais parâmetros do pipeline. Um pipeline publicado com um motor anterior pode ainda usar a seleção do JSON.
+
+O `schema.sql` do MySQL cria `full_enabled` como booleano que aceita `NULL`, com padrão `0`. O schema PostgreSQL de referência usa o padrão equivalente `FALSE`. Para um MySQL existente, aplique uma migração antes de executar o preparador. Depois preencha as flags por pipeline comparando com o catálogo e a seleção vigente do full. Adicionar a coluna ou definir o padrão não preenche as escolhas já existentes.
+
+Após alterar o executável, feche a janela antiga e abra `./dist/bifrost` novamente. Recompilar atualiza o aplicativo local. A republicação é necessária para atualizar o código do Glue na AWS. Para avaliar a UI, use os testes Tkinter com serviços simulados. A aba de regras deve abrir sem erro, permitir rolagem e enviar um lote com decisões diferentes por linha. Playwright se aplica às páginas que a aplicação abrir no navegador.
 
 A margem padrão de 0,1% compara a primeira contagem JDBC com a do Parquet e aceita diferenças nos dois sentidos. Ela pode aceitar linhas faltantes e não comprova igualdade por chave. As comparações posteriores entre Parquet, staging e RAW continuam exatas; divergências aceitas ficam registradas e geram aviso quando o SNS está configurado.
 

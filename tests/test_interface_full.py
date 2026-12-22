@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import customtkinter as ctk
@@ -26,9 +28,11 @@ class InterfaceFullTest(unittest.TestCase):
         janela.withdraw()
         try:
             with patch.dict("os.environ", valores), patch(
-                "bifrost.ui.interface.bucket_da_regiao", return_value="dados-exemplo-us",
+                "bifrost.ui.cadastro.aba.bucket_da_regiao", return_value="dados-exemplo-us",
             ), patch(
-                "bifrost.ui.interface.servicos_cadastro.listar_perfis_aws",
+                "bifrost.ui.cadastro.subabas.origem.bucket_da_regiao", return_value="dados-exemplo-us",
+            ), patch(
+                "bifrost.ui.cadastro.aba.servicos_cadastro.listar_perfis_aws",
                 return_value=["perfil-lab"],
             ):
                 interface = InterfaceCadastro(janela)
@@ -38,6 +42,8 @@ class InterfaceFullTest(unittest.TestCase):
                 for rotulo, valor in (("VPC", "vpc-exemplo"), ("Subnet", "subnet-exemplo"), ("Security group", "sg-exemplo"), ("Bucket de dados e releases", "dados-exemplo-us"), ("Bucket de artefatos Glue", "artefatos-exemplo")):
                     self.assertIn(f"{rotulo}: {valor}", textos)
         finally:
+            for tarefa in janela.tk.splitlist(janela.tk.call("after", "info")):
+                janela.tk.call("after", "cancel", tarefa)
             janela.destroy()
 
     def test_controles_de_full_sao_independentes(self):
@@ -63,4 +69,73 @@ class InterfaceFullTest(unittest.TestCase):
             interface.marcar_tabelas_full(True)
             self.assertTrue(interface.linhas_full["segunda"].get())
         finally:
+            for tarefa in janela.tk.splitlist(janela.tk.call("after", "info")):
+                janela.tk.call("after", "cancel", tarefa)
+            janela.destroy()
+
+    def test_navegacao_e_regras_em_lote(self):
+        janela = ctk.CTk()
+        try:
+            interface = InterfaceCadastro(janela)
+            configuracao = {
+                "pipeline_id": "piloto", "environment": "prod", "aws_region": "us-east-1",
+                "storage": {"bucket": "bucket-teste", "config_key": "config.json"},
+            }
+            with patch.object(interface, "atualizar_inventario"), patch.object(interface, "atualizar_ocorrencias"):
+                interface.mostrar_aba("operacoes")
+                janela.update()
+                self.assertTrue(interface.painel_operacoes.winfo_ismapped())
+                interface.mostrar_aba("ocorrencias")
+                interface.pipeline_ocorrencias.set("piloto (prod)")
+                interface.painel_regras_tabelas.grid()
+                janela.update()
+                regras = []
+                for indice in range(40):
+                    regras.append({
+                        "name": f"tabela_{indice:02d}", "decision": "PENDENTE",
+                        "ready": False, "columns": ["updated_at"], "watermark_column": None,
+                    })
+                interface.mostrar_regras_incrementais(configuracao, regras)
+                janela.update()
+                lista = interface.lista_regras_tabelas
+                self.assertEqual(sum(isinstance(widget, ctk.CTkCheckBox) for widget in lista.winfo_children()), 40)
+                lista._parent_canvas.event_generate("<Button-5>", x=5, y=5)
+                janela.update()
+                self.assertGreater(lista._parent_canvas.yview()[0], 0)
+                linhas = lista.grid_slaves(row=0) + lista.grid_slaves(row=1)
+                for componente in linhas:
+                    if isinstance(componente, ctk.CTkCheckBox):
+                        componente.select()
+                    if isinstance(componente, ctk.CTkOptionMenu) and componente.grid_info()["column"] == 3:
+                        if componente.grid_info()["row"] == 0:
+                            componente.set("Incremental")
+                for barra in interface.painel_regras_tabelas.winfo_children():
+                    for botao in barra.winfo_children():
+                        if isinstance(botao, ctk.CTkButton) and botao.cget("text") == "Salvar":
+                            with patch("bifrost.ui.ocorrencias.subabas.tabelas_full_incrementais.messagebox.askyesno", return_value=True), patch(
+                                "bifrost.ui.ocorrencias.subabas.tabelas_full_incrementais.modificar_regras_full_incremental.salvar_tabelas_no_full",
+                            ) as salvar, patch(
+                                "bifrost.ui.ocorrencias.subabas.tabelas_full_incrementais.threading.Thread",
+                            ) as thread, TemporaryDirectory() as diretorio:
+                                botao.invoke()
+                                with patch("bifrost.ui.ocorrencias.subabas.tabelas_full_incrementais.DIRETORIO_ESTADO", Path(diretorio)):
+                                    thread.call_args.kwargs["target"]()
+                                salvar.assert_called_once_with(
+                                    configuracao, "bucket-teste", "config.json", "us-east-1",
+                                    ["tabela_00", "tabela_01"],
+                                    regras={
+                                        "tabela_00": {"name": "tabela_00", "column": "updated_at", "decision": "INCREMENTAL"},
+                                        "tabela_01": {"name": "tabela_01", "column": "updated_at", "decision": "SOMENTE_FULL"},
+                                    },
+                                )
+                interface.pipeline_ocorrencias.set("outro (prod)")
+                interface.mostrar_regras_incrementais(configuracao, [])
+                self.assertIs(interface.lista_regras_tabelas, lista)
+                interface.voltar_ocorrencias()
+                interface.mostrar_aba("cadastro")
+                janela.update()
+                self.assertTrue(interface.corpo_cadastro.winfo_ismapped())
+        finally:
+            for tarefa in janela.tk.splitlist(janela.tk.call("after", "info")):
+                janela.tk.call("after", "cancel", tarefa)
             janela.destroy()

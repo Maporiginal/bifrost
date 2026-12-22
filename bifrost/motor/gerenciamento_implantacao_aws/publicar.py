@@ -1007,6 +1007,15 @@ def publicar_pipeline(
             if erro.response["Error"]["Code"] not in {"NoSuchKey", "404", "NotFound"}:
                 raise
             configuracao_preexistente = False
+        if executar_full is False:
+            conexao_previa = abrir_conexao_controle()
+            try:
+                registrar_cadastro(
+                    conexao_previa, configuracao, executar_full, configuracao_registrada,
+                    somente_validar=True,
+                )
+            finally:
+                conexao_previa.close()
         tentativa = iniciar_tentativa(
             cliente_s3, bucket_dados, configuracao, release_id, conta,
             primeira_comprovada=(estado_existente is False and previa_adocao["required"] is False),

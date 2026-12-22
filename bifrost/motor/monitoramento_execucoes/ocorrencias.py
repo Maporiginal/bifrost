@@ -6,6 +6,7 @@ from pathlib import Path
 
 import boto3
 import pymysql
+from bifrost.ambiente import obrigatorio
 
 
 def listar_pipelines(diretorio_configuracoes: Path) -> list[Path]:
@@ -17,6 +18,26 @@ def listar_pipelines(diretorio_configuracoes: Path) -> list[Path]:
 
 def carregar_configuracao(caminho: Path) -> dict:
     return json.loads(caminho.read_text(encoding="utf-8"))
+
+
+def listar_pipelines_controle() -> list[dict]:
+    configuracao = {"control": {
+        "mysql_secret": obrigatorio("CONTROL_SECRET"),
+        "mysql_secret_region": obrigatorio("CONTROL_SECRET_REGION"),
+        "mysql_database": obrigatorio("CONTROL_DATABASE"),
+    }}
+    conexao = abrir_controle(configuracao)
+    try:
+        with conexao.cursor(pymysql.cursors.DictCursor) as cursor:
+            cursor.execute(
+                "SELECT pipeline_id, environment, configuration_json "
+                "FROM tb_bifrost_controle_pipeline "
+                "WHERE environment = %s AND status = %s",
+                ("prod", "ENABLED"),
+            )
+            return cursor.fetchall()
+    finally:
+        conexao.close()
 
 
 def abrir_controle(configuracao: dict):
@@ -217,6 +238,62 @@ def alterar_regra_incremental(configuracao: dict, tabela: str, decisao: str, col
                 (configuracao["pipeline_id"], configuracao["environment"], configuracao["source"]["schema"],
                  tabela, decisao, coluna, responsavel),
             )
+        conexao.commit()
+    except Exception:
+        conexao.rollback()
+        raise
+    finally:
+        conexao.close()
+
+
+def alterar_regras_incrementais_em_lote(configuracao: dict, escolhas: list[dict], decisao: str) -> None:
+    if decisao not in {"INCREMENTAL", "SOMENTE_FULL", "MISTA"} or len(escolhas) == 0:
+        raise ValueError("Selecione tabelas e uma decisão válida.")
+    regras = {regra["name"]: regra for regra in consultar_regras_incrementais(configuracao)}
+    for escolha in escolhas:
+        decisao_tabela = escolha.get("decision", decisao)
+        if decisao_tabela not in {"INCREMENTAL", "SOMENTE_FULL"}:
+            raise ValueError("Decisão inválida para a tabela.")
+        regra = regras.get(escolha["name"])
+        if regra is None:
+            raise ValueError(f"Tabela não encontrada na origem: {escolha['name']}.")
+        if decisao_tabela == "INCREMENTAL":
+            if configuracao.get("execution_mode") != "INCREMENTAL":
+                raise ValueError("O pipeline não está publicado em modo incremental.")
+            if regra["readable"] is False or len(regra["primary_key"]) == 0 or escolha["column"] not in regra["columns"]:
+                raise ValueError(f"Tabela sem leitura, chave primária ou coluna temporal válida: {escolha['name']}.")
+    responsavel = boto3.client("sts").get_caller_identity()["Arn"]
+    conexao = abrir_controle(configuracao)
+    try:
+        with conexao.cursor() as cursor:
+            cursor.execute(
+                "SELECT block_incremental, lease_until > UTC_TIMESTAMP(6) FROM tb_bifrost_controle_pipeline "
+                "WHERE pipeline_id = %s AND environment = %s FOR UPDATE",
+                (configuracao["pipeline_id"], configuracao["environment"]),
+            )
+            pipeline = cursor.fetchone()
+            if pipeline is None or pipeline[0] == 1 or pipeline[1] == 1:
+                raise RuntimeError("Pipeline ocupado; aguarde o ciclo terminar antes de alterar as regras.")
+            for escolha in escolhas:
+                decisao_tabela = escolha.get("decision", decisao)
+                coluna = None
+                if decisao_tabela == "INCREMENTAL":
+                    coluna = escolha["column"]
+                identidade = (configuracao["pipeline_id"], configuracao["environment"], configuracao["source"]["schema"], escolha["name"])
+                cursor.execute(
+                    "SELECT decision, watermark_column FROM tb_bifrost_controle_incremental "
+                    "WHERE pipeline_id=%s AND environment=%s AND source_schema=%s AND table_name=%s FOR UPDATE", identidade,
+                )
+                if cursor.fetchone() == (decisao_tabela, coluna):
+                    continue
+                cursor.execute(
+                    "INSERT INTO tb_bifrost_controle_incremental "
+                    "(pipeline_id,environment,source_schema,table_name,decision,watermark_column,changed_by,changed_at) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE "
+                    "decision=VALUES(decision),watermark_column=VALUES(watermark_column),changed_by=VALUES(changed_by), "
+                    "changed_at=UTC_TIMESTAMP(6),initialized_at=NULL,full_execution_id=NULL",
+                    (*identidade, decisao_tabela, coluna, responsavel),
+                )
         conexao.commit()
     except Exception:
         conexao.rollback()
