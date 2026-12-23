@@ -2,15 +2,18 @@
 from bifrost.ambiente import obrigatorio
 
 
+import hashlib
 import json
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pymysql
 from botocore.exceptions import ClientError
 
 from bifrost.motor.gerenciamento_implantacao_aws.terraform_comando import executar_comando, consultar_comando
+from bifrost.motor.gerenciamento_implantacao_aws.tempos_publicacao import medir_etapa
 from bifrost.motor.caminhos import diretorio_terraform, executavel_terraform, preparar_diretorio_projeto
 from bifrost.motor.gerenciamento_implantacao_aws.regional import BUCKETS_POR_REGIAO, bucket_da_regiao
 
@@ -32,7 +35,7 @@ def nome_conexao_glue(configuracao: dict) -> str:
 def sincronizar_papeis_compartilhados(
     sessao, configuracao_candidata: dict | None = None,
     preparar_despachante_regional: bool = False,
-    *, ambiente_iam: str = "prod",
+    *, ambiente_iam: str = "prod", cache_publicacao: dict | None = None,
 ) -> dict[str, str]:
     if configuracao_candidata is not None:
         ambiente_iam = configuracao_candidata.get("environment", ambiente_iam)
@@ -56,39 +59,11 @@ def sincronizar_papeis_compartilhados(
                     raise
             else:
                 raise RuntimeError("Estado IAM global antigo ainda não foi migrado para infraestrutura/.")
-    pipelines = {}
-    paginas = cliente_s3.get_paginator("list_objects_v2")
-    prefixo_inventario = "bifrost/"
-    if ambiente_iam == "dev":
-        prefixo_inventario = "bifrost/dev/"
-    for bucket in set(BUCKETS_POR_REGIAO.values()):
-        for pagina in paginas.paginate(Bucket=bucket, Prefix=prefixo_inventario):
-            for objeto in pagina.get("Contents", []):
-                chave = objeto["Key"]
-                if chave.startswith(("bifrost/dev/", "bifrost/prod/")) is False:
-                    continue
-                if chave.endswith("/implantacao/versao-atual.json") is False:
-                    continue
-                if ambiente_iam == "dev" and chave.startswith("bifrost/dev/") is False:
-                    continue
-                ponteiro = json.loads(cliente_s3.get_object(Bucket=bucket, Key=chave)["Body"].read())
-                chave_manifesto = chave.removesuffix("versao-atual.json") + "versoes/" + ponteiro["release_id"] + "/manifest.json"
-                manifesto = json.loads(cliente_s3.get_object(Bucket=bucket, Key=chave_manifesto)["Body"].read())
-                configuracao = manifesto["configuration"]
-                regiao = configuracao.get("aws_region")
-                if BUCKETS_POR_REGIAO.get(regiao) != bucket:
-                    continue
-                configuracao["storage"]["bucket"] = bucket_da_regiao(regiao)
-                pipeline_id = configuracao["pipeline_id"]
-                ambiente_pipeline = configuracao.get("environment", chave.split("/")[1])
-                if ambiente_iam == "dev" and ambiente_pipeline != "dev":
-                    continue
-                chave_pipeline = (ambiente_pipeline, pipeline_id)
-                if chave_pipeline in pipelines:
-                    raise RuntimeError(f"Duas publicações ativas para {pipeline_id} em {ambiente_pipeline}; revisão necessária.")
-                pipelines[chave_pipeline] = configuracao
+    pipelines = inventariar_releases_iam(cliente_s3, ambiente_iam, cache_publicacao)
     if configuracao_candidata is not None and "control" in configuracao_candidata:
-        for configuracao in consultar_configuracoes_controle(sessao, configuracao_candidata):
+        with medir_etapa("IAM consulta MySQL"):
+            configuracoes_controle = consultar_configuracoes_controle(sessao, configuracao_candidata)
+        for configuracao in configuracoes_controle:
             if configuracao["aws_region"] in BUCKETS_POR_REGIAO and (
                 ambiente_iam == "prod" or configuracao["environment"] == "dev"
             ):
@@ -104,12 +79,33 @@ def sincronizar_papeis_compartilhados(
     ambiente["TF_VAR_iam_environment"] = ambiente_iam
     ambiente["NO_COLOR"] = "1"
     ambiente["TF_IN_AUTOMATION"] = "1"
-    ambiente["TF_VAR_pipeline_permissions_json"] = json.dumps(list(pipelines.values()))
+    ambiente["TF_VAR_pipeline_permissions_json"] = json.dumps([pipelines[chave] for chave in sorted(pipelines)], sort_keys=True)
     if preparar_despachante_regional:
         ambiente["TF_VAR_regional_bootstrap_enabled"] = "true"
     else:
         ambiente["TF_VAR_regional_bootstrap_enabled"] = "false"
     diretorio_infra = diretorio_terraform(DIRETORIO_PROJETO, "shared", chave_estado)
+    assinatura = None
+    if cache_publicacao is not None:
+        conta = sessao.client("sts").get_caller_identity()["Account"]
+        variaveis = {nome: valor for nome, valor in ambiente.items()
+                     if nome.startswith(("TF_VAR_", "TF_CLI_ARGS"))}
+        insumos = (conta, BUCKET_ESTADO, chave_estado, regiao_bucket, variaveis)
+        digest = hashlib.sha256(json.dumps(insumos, sort_keys=True).encode())
+        digest.update((diretorio_infra / "main.tf").read_bytes())
+        digest.update((diretorio_infra / ".terraform.lock.hcl").read_bytes())
+        assinatura = digest.hexdigest()
+        anterior = cache_publicacao.get("aplicacao")
+        if anterior is not None and anterior[0] == assinatura:
+            try:
+                estado = cliente_s3.head_object(Bucket=BUCKET_ESTADO, Key=chave_estado)
+            except ClientError as erro:
+                if erro.response["Error"]["Code"] not in {"404", "NoSuchKey", "NotFound"}:
+                    raise
+            else:
+                if (estado["ETag"], estado.get("VersionId")) == anterior[1]:
+                    print("IAM: REUSED — Insumos e estado iguais nesta publicação; Terraform dispensado.", flush=True)
+                    return dict(anterior[2])
     comando = [str(TERRAFORM), "-chdir=" + str(diretorio_infra)]
     executar_comando(comando + [
         "init", "-no-color", "-input=false", "-reconfigure",
@@ -130,7 +126,8 @@ def sincronizar_papeis_compartilhados(
         plano = json.loads(consultar_comando(
             comando + ["show", "-json", str(arquivo_plano)], env=ambiente, text=True,
         ))
-        verificar_cota_politicas(sessao, plano, ambiente_iam)
+        with medir_etapa("IAM verificação de cotas"):
+            verificar_cota_politicas(sessao, plano, ambiente_iam)
         if recuperando:
             validar_plano_recuperacao_iam(plano)
         executar_comando(comando + ["apply", "-no-color", "-input=false", str(arquivo_plano)], check=True, env=ambiente)
@@ -146,7 +143,74 @@ def sincronizar_papeis_compartilhados(
         papeis[servico] = consultar_comando(
             comando + ["output", "-raw", nome_saida], env=ambiente, text=True,
         ).strip()
+    if cache_publicacao is not None:
+        estado = cliente_s3.head_object(Bucket=BUCKET_ESTADO, Key=chave_estado)
+        cache_publicacao["aplicacao"] = (
+            assinatura, (estado["ETag"], estado.get("VersionId")), dict(papeis),
+        )
     return papeis
+
+
+def inventariar_releases_iam(cliente_s3, ambiente_iam: str, cache_publicacao: dict | None) -> dict:
+    ambientes = ("dev", "prod")
+    if ambiente_iam == "dev":
+        ambientes = ("dev",)
+    candidatos = []
+    with medir_etapa("IAM listagem S3"):
+        paginador = cliente_s3.get_paginator("list_objects_v2")
+        for bucket in sorted(set(BUCKETS_POR_REGIAO.values())):
+            for ambiente in ambientes:
+                for pagina in paginador.paginate(Bucket=bucket, Prefix=f"bifrost/{ambiente}/", Delimiter="/"):
+                    for pasta in pagina.get("CommonPrefixes", []):
+                        candidatos.append((bucket, pasta["Prefix"] + "implantacao/versao-atual.json"))
+
+    def ler_json(referencia):
+        bucket, chave = referencia
+        with cliente_s3.get_object(Bucket=bucket, Key=chave)["Body"] as corpo:
+            return json.load(corpo)
+
+    def ler_ponteiro(referencia):
+        try:
+            return ler_json(referencia)
+        except ClientError as erro:
+            if erro.response["Error"]["Code"] not in {"404", "NoSuchKey", "NotFound"}:
+                raise
+            return None
+
+    manifestos = {}
+    if cache_publicacao is not None:
+        manifestos = cache_publicacao.setdefault("manifestos", {})
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        with medir_etapa("IAM leitura dos ponteiros S3"):
+            releases = list(executor.map(ler_ponteiro, candidatos))
+        ponteiros = []
+        referencias = []
+        for (bucket, chave), release in zip(candidatos, releases):
+            if release is None:
+                continue
+            ponteiros.append((bucket, chave))
+            caminho = chave.removesuffix("versao-atual.json")
+            referencias.append((bucket, caminho + "versoes/" + release["release_id"] + "/manifest.json"))
+        faltantes = sorted(set(referencias) - manifestos.keys())
+        with medir_etapa("IAM leitura dos manifestos S3"):
+            manifestos.update(zip(faltantes, list(executor.map(ler_json, faltantes))))
+
+    pipelines = {}
+    for (bucket, chave), referencia in zip(ponteiros, referencias):
+        configuracao = dict(manifestos[referencia]["configuration"])
+        regiao = configuracao.get("aws_region")
+        if BUCKETS_POR_REGIAO.get(regiao) != bucket:
+            continue
+        configuracao["storage"] = {**configuracao["storage"], "bucket": bucket_da_regiao(regiao)}
+        pipeline_id = configuracao["pipeline_id"]
+        ambiente = configuracao.get("environment", chave.split("/")[1])
+        if ambiente_iam == "dev" and ambiente != "dev":
+            continue
+        identidade = (ambiente, pipeline_id)
+        if identidade in pipelines:
+            raise RuntimeError(f"Duas publicações ativas para {pipeline_id} em {ambiente}; revisão necessária.")
+        pipelines[identidade] = configuracao
+    return pipelines
 
 
 def verificar_cota_politicas(sessao, plano: dict, ambiente_iam: str = "prod") -> None:

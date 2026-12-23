@@ -230,6 +230,17 @@ def salvar_tabelas_no_full(
                 incluir_tabelas_no_full(configuracao_publicada, ativas)
                 if len(desativadas) > 0:
                     retirar_tabelas_do_full(configuracao_publicada, desativadas)
+                    selecao_incremental = configuracao_publicada.get("incremental_selection")
+                    if isinstance(selecao_incremental, list):
+                        configuracao_publicada["incremental_selection"] = [
+                            escolha for escolha in selecao_incremental if escolha["name"] not in desativadas
+                        ]
+                    for tabela in configuracao_publicada.get("tables", []):
+                        if tabela["name"] in desativadas:
+                            tabela.update(
+                                incremental_status="SKIPPED", incremental_eligible=False,
+                                watermark_column=None, incremental_capability=None, full_enabled=False,
+                            )
             else:
                 configuracao_publicada = retirar_tabelas_do_full(configuracao_publicada, tabelas_selecionadas)
 

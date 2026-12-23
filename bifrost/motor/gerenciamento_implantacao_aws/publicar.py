@@ -28,6 +28,7 @@ from google.cloud import bigquery
 from google.oauth2 import service_account
 
 from bifrost.motor.gerenciamento_implantacao_aws.terraform_comando import executar_comando, consultar_comando
+from bifrost.motor.gerenciamento_implantacao_aws.tempos_publicacao import cronometrar_publicacao, medir_chamada, medir_etapa
 from bifrost.motor.caminhos import diretorio_runtime, diretorio_terraform, executavel_terraform, preparar_diretorio_projeto
 from bifrost.motor.gerenciamento_implantacao_aws.regional import bucket_da_regiao, validar_bucket_regional
 from bifrost.motor.gerenciamento_implantacao_aws.regional import sincronizar_agenda_regional
@@ -99,36 +100,37 @@ def main() -> int:
     recuperacao.add_argument("--recuperar-tentativa", action="store_true")
     recuperacao.add_argument("--substituir-tentativa", action="store_true")
     parametros = argumentos.parse_args()
-    linhas = []
-    configuracao = json.loads(parametros.configuracao.read_text(encoding="utf-8"))
-    try:
-        if parametros.recuperar_tentativa:
-            recuperar_tentativa_confirmada(configuracao)
-        if parametros.substituir_tentativa:
-            substituir_tentativa_confirmada(configuracao)
-        publicar_pipeline(
-            configuracao, parametros.full == "sim", linhas,
-            parametros.adotar_existentes, parametros.validacao_manual,
-        )
-        registrar_resultado(linhas, "DEPLOY", "SUCCESS", "Infraestrutura e validações concluídas.")
-    except TentativaPendente as erro:
-        print("BIFROST_RECOVERY_REQUIRED:" + json.dumps(erro.registro, ensure_ascii=False), flush=True)
-        return 3
-    except AdocaoNecessaria as erro:
-        print("BIFROST_ADOPTION_REQUIRED:" + json.dumps(erro.previa, ensure_ascii=False), flush=True)
-        return 2
-    except ValidacaoPublicacaoFalhou as erro:
-        registrar_resultado(linhas, "DEPLOY", "FAILED_VALIDATION", str(erro)[:500])
-    except FalhaLoginDocker as erro:
-        registrar_resultado(linhas, "DEPLOY", "BLOCKED", str(erro)[:1500])
-    except Exception as erro:
-        mensagem = f"{type(erro).__name__}: {erro}"
-        if "password" in mensagem.lower() or "credentials" in mensagem.lower():
-            mensagem = f"{type(erro).__name__}: falha de credencial ou permissão."
-        registrar_resultado(linhas, "DEPLOY", "BLOCKED", mensagem[:500])
-    if linhas[-1][1] in {"BLOCKED", "FAILED_VALIDATION"}:
-        return 1
-    return 0
+    with cronometrar_publicacao():
+        linhas = []
+        configuracao = json.loads(parametros.configuracao.read_text(encoding="utf-8"))
+        try:
+            if parametros.recuperar_tentativa:
+                recuperar_tentativa_confirmada(configuracao)
+            if parametros.substituir_tentativa:
+                substituir_tentativa_confirmada(configuracao)
+            publicar_pipeline(
+                configuracao, parametros.full == "sim", linhas,
+                parametros.adotar_existentes, parametros.validacao_manual,
+            )
+            registrar_resultado(linhas, "DEPLOY", "SUCCESS", "Infraestrutura e validações concluídas.")
+        except TentativaPendente as erro:
+            print("BIFROST_RECOVERY_REQUIRED:" + json.dumps(erro.registro, ensure_ascii=False), flush=True)
+            return 3
+        except AdocaoNecessaria as erro:
+            print("BIFROST_ADOPTION_REQUIRED:" + json.dumps(erro.previa, ensure_ascii=False), flush=True)
+            return 2
+        except ValidacaoPublicacaoFalhou as erro:
+            registrar_resultado(linhas, "DEPLOY", "FAILED_VALIDATION", str(erro)[:500])
+        except FalhaLoginDocker as erro:
+            registrar_resultado(linhas, "DEPLOY", "BLOCKED", str(erro)[:1500])
+        except Exception as erro:
+            mensagem = f"{type(erro).__name__}: {erro}"
+            if "password" in mensagem.lower() or "credentials" in mensagem.lower():
+                mensagem = f"{type(erro).__name__}: falha de credencial ou permissão."
+            registrar_resultado(linhas, "DEPLOY", "BLOCKED", mensagem[:500])
+        if linhas[-1][1] in {"BLOCKED", "FAILED_VALIDATION"}:
+            return 1
+        return 0
 
 
 
@@ -880,9 +882,9 @@ def publicar_pipeline(
     validar_conta_aws(conta, "A conta AWS ativa não corresponde à conta permitida para o piloto.")
     verificar_tentativa_pendente(sessao.client("s3"), bucket_dados, configuracao)
     registrar_resultado(linhas, "AWS", "VALIDATED", f"Conta {conta}; {regiao_aws}")
-    validar_infraestrutura_regional(sessao, infraestrutura, regiao_aws)
-    validar_bucket_regional(sessao, regiao_aws)
-    segredo_origem = buscar_secret_json(
+    medir_chamada("Rede AWS", validar_infraestrutura_regional, sessao, infraestrutura, regiao_aws)
+    medir_chamada("Bucket regional", validar_bucket_regional, sessao, regiao_aws)
+    segredo_origem = medir_chamada("Secrets Manager", buscar_secret_json,
         sessao, configuracao["source"]["secret_name"], configuracao["source"]["secret_region"]
     )
     if secret_compativel_com_tipo(segredo_origem, configuracao["source"]["type"]) is False:
@@ -890,12 +892,12 @@ def publicar_pipeline(
             "Secret da origem incompleto ou incompatível. São obrigatórios host, porta válida, "
             "usuário e senha; revise a origem antes de publicar."
         )
-    segredo_bigquery = buscar_secret_json(
+    segredo_bigquery = medir_chamada("Secrets Manager", buscar_secret_json,
         sessao,
         configuracao["bigquery"]["credentials_secret"],
         configuracao["bigquery"]["credentials_secret_region"],
     )
-    segredo_controle = buscar_secret_json(
+    segredo_controle = medir_chamada("Secrets Manager", buscar_secret_json,
         sessao,
         configuracao["control"]["mysql_secret"],
         configuracao["control"]["mysql_secret_region"],
@@ -918,14 +920,14 @@ def publicar_pipeline(
     tentativa = None
     monitor_tentativa = None
     try:
-        validar_schema_controle(conexao, configuracao, linhas)
-        configuracao_registrada, mudanca_regiao, mudanca_fuso = validar_cadastro_anterior(
+        medir_chamada("Schema MySQL de controle", validar_schema_controle, conexao, configuracao, linhas)
+        configuracao_registrada, mudanca_regiao, mudanca_fuso = medir_chamada("Cadastro e locks no MySQL", validar_cadastro_anterior,
             conexao, configuracao, pipeline_id, executar_full, regiao_aws, linhas,
         )
 
         conexao_descoberta = conexao
         conexao = None
-        tabelas = descobrir_e_auditar(conexao_descoberta, configuracao, segredo_origem, abrir_conexao_controle)
+        tabelas = medir_chamada("Descoberta da origem e auditoria", descobrir_e_auditar, conexao_descoberta, configuracao, segredo_origem, abrir_conexao_controle)
         if all(tabela.get("readable", True) is False for tabela in tabelas):
             nomes = [tabela["name"] for tabela in tabelas]
             topico = os.environ.get("TF_VAR_sns_topic_arn", "").strip()
@@ -951,7 +953,7 @@ def publicar_pipeline(
         }
         garantir_arn_stepfunctions(configuracao, conta)
         registrar_resultado(linhas, configuracao["source"]["type"].upper(), "VALIDATED", f"{len(tabelas)} tabelas em {configuracao['source']['schema']}.")
-        nome_conexao_glue = validar_glue_compartilhado(sessao, configuracao, infraestrutura)
+        nome_conexao_glue = medir_chamada("Conexão Glue", validar_glue_compartilhado, sessao, configuracao, infraestrutura)
         registrar_resultado(linhas, "GLUE_NETWORK", "VALIDATED", f"Conexão compartilhada {nome_conexao_glue}.")
 
         cliente_bigquery = bigquery.Client(
@@ -959,17 +961,17 @@ def publicar_pipeline(
             credentials=criar_credencial_bigquery(segredo_bigquery),
             location=configuracao["destination"]["location"],
         )
-        verificar_datasets_bigquery(cliente_bigquery, configuracao["destination"]["project"], (
+        medir_chamada("Prévia BigQuery", verificar_datasets_bigquery, cliente_bigquery, configuracao["destination"]["project"], (
             configuracao["destination"]["raw_dataset"],
             configuracao["destination"]["temp_dataset"],
         ), configuracao["destination"]["location"], linhas)
 
-        normalizar_tipos_mysql(configuracao, linhas)
+        medir_chamada("Normalização dos tipos MySQL", normalizar_tipos_mysql, configuracao, linhas)
 
-        cliente_s3, regiao_bucket, chave_estado, estado_existente, chave_marcador_adocao, previa_adocao = consultar_estado_publicacao(
+        cliente_s3, regiao_bucket, chave_estado, estado_existente, chave_marcador_adocao, previa_adocao = medir_chamada("Inventário e estado remoto", consultar_estado_publicacao,
             sessao, configuracao, bucket_dados, pipeline_id, regiao_aws,
         )
-        arquivo_zip = criar_arquivo_runtime(pipeline_id, configuracao["environment"])
+        arquivo_zip = medir_chamada("Arquivo de runtime", criar_arquivo_runtime, pipeline_id, configuracao["environment"])
         ambiente = criar_ambiente_terraform(
             configuracao, regiao_aws, infraestrutura, nome_conexao_glue,
             arquivo_zip, caminho_glue,
@@ -995,7 +997,7 @@ def publicar_pipeline(
                 "Revise novamente o inventário antes de publicar."
             )
         if previa_adocao["required"] is False:
-            validar_conflitos(sessao, configuracao, estado_existente)
+            medir_chamada("Conflitos de recursos AWS", validar_conflitos, sessao, configuracao, estado_existente)
         release_ativa = versao_atual(sessao, configuracao)
         release_id = None
         if release_ativa is not None:
@@ -1037,12 +1039,12 @@ def publicar_pipeline(
                 configuracao, previa_adocao, ambiente, comando_terraform,
                 cliente_s3, bucket_dados, chave_marcador_adocao, linhas,
             )
-        validar_stack_regional_existente(sessao, configuracao)
+        medir_chamada("Validação da stack regional", validar_stack_regional_existente, sessao, configuracao)
         registrar_resultado(linhas, "TERRAFORM_REGIONAL", "VALIDATED", "Sem conflitos na stack regional compartilhada.")
-        garantir_datasets_bigquery(cliente_bigquery, configuracao, linhas)
-        garantir_retencao_dados(sessao.client("s3", region_name=regiao_bucket), configuracao)
+        medir_chamada("Preparação BigQuery", garantir_datasets_bigquery, cliente_bigquery, configuracao, linhas)
+        medir_chamada("Retenção S3", garantir_retencao_dados, sessao.client("s3", region_name=regiao_bucket), configuracao)
         conexao = abrir_conexao_controle()
-        registrar_pipeline_pendente(
+        medir_chamada("Cadastro pendente no MySQL", registrar_pipeline_pendente,
             conexao, configuracao, pipeline_id, executar_full, configuracao_registrada,
             mudanca_regiao, mudanca_fuso,
         )
@@ -1053,14 +1055,15 @@ def publicar_pipeline(
         if validacao_manual:
             estado_agenda_pendente = estado_agenda_atual(sessao, configuracao)
         else:
-            estado_agenda_pendente = sincronizar_agenda_regional(sessao, configuracao)
+            estado_agenda_pendente = medir_chamada("Sincronização da agenda regional", sincronizar_agenda_regional, sessao, configuracao)
         registrar_resultado(
             linhas, "PIPELINE", "PENDING",
             f"Configuração registrada no MySQL; agenda regional {estado_agenda_pendente}.",
         )
+        cache_iam = {}
         inicio_iam = time.monotonic()
-        papeis = sincronizar_papeis_compartilhados(
-            sessao, configuracao, preparar_despachante_regional=True,
+        papeis = medir_chamada("Permissões IAM compartilhadas", sincronizar_papeis_compartilhados,
+            sessao, configuracao, preparar_despachante_regional=True, cache_publicacao=cache_iam,
         )
         for servico, arn in papeis.items():
             registrar_resultado(linhas, "IAM_" + servico.upper(), "VALIDATED", f"Papel compartilhado {arn}.")
@@ -1104,16 +1107,16 @@ def publicar_pipeline(
         registrar_resultado(linhas, "TERRAFORM_REGIONAL", "RUNNING", "Preparando a stack compartilhada da região.")
         inicio_preparacao_regional = time.monotonic()
         conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
-        ambiente_regional, comando_regional, url_regional = preparar_stack_regional(sessao, configuracao)
+        ambiente_regional, comando_regional, url_regional = medir_chamada("Preparação da stack regional", preparar_stack_regional, sessao, configuracao)
         registrar_resultado(
             linhas, "TERRAFORM_REGIONAL", "READY",
             f"Backend e repositório preparados em {time.monotonic() - inicio_preparacao_regional:.1f}s.",
         )
         conferir_tentativa = partial(conferir_propriedade, cliente_s3, bucket_dados, configuracao, tentativa)
-        imagens = publicar_imagens_runtime(
+        imagens = medir_chamada("Imagens ECR", publicar_imagens_runtime,
             ecr, (uri_repositorio,), conferir_tentativa, linhas, repositorio_cache=url_regional,
         )
-        imagens_regionais = publicar_imagens_runtime(
+        imagens_regionais = medir_chamada("Imagens ECR", publicar_imagens_runtime,
             ecr, (url_regional,), conferir_tentativa, linhas, despachante=True,
         )
         ambiente["TF_VAR_image_uri"] = imagens[uri_repositorio]
@@ -1121,7 +1124,7 @@ def publicar_pipeline(
         estado_agenda = estado_agenda_atual(sessao, configuracao)
         conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
         inicio_regional = time.monotonic()
-        aplicar_stack_regional(
+        medir_chamada("Aplicação da stack regional", aplicar_stack_regional,
             configuracao, ambiente_regional, comando_regional,
             imagem_regional_digest, estado_agenda,
         )
@@ -1133,13 +1136,13 @@ def publicar_pipeline(
             f"Aplicação em {time.monotonic() - inicio_regional:.1f}s.",
         )
         inicio_iam = time.monotonic()
-        sincronizar_papeis_compartilhados(
-            sessao, configuracao, preparar_despachante_regional=True,
+        medir_chamada("Permissões IAM compartilhadas", sincronizar_papeis_compartilhados,
+            sessao, configuracao, preparar_despachante_regional=True, cache_publicacao=cache_iam,
         )
         registrar_resultado(linhas, "IAM", "APPLIED", f"Permissões definitivas em {time.monotonic() - inicio_iam:.1f}s.")
 
         conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
-        publicar_configuracao_s3(cliente_s3, bucket_dados, configuracao, tentativa)
+        medir_chamada("Gravação da configuração no S3", publicar_configuracao_s3, cliente_s3, bucket_dados, configuracao, tentativa)
         registrar_resultado(linhas, "TERRAFORM", "RUNNING", "Publicando o pipeline como PENDING; o despachante ainda não o seleciona.")
         conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
         inicio_terraform = time.monotonic()
@@ -1167,7 +1170,7 @@ def publicar_pipeline(
             conexao.close()
             conexao = None
             conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
-            stepfunctions_full, execucao_full, estado, inicio_espera = executar_e_aguardar_full(
+            stepfunctions_full, execucao_full, estado, inicio_espera = medir_chamada("Step Functions full", executar_e_aguardar_full,
                 sessao, arn_fluxo_publicado, pipeline_id, timeout_full,
             )
             if estado != "SUCCEEDED":
@@ -1183,7 +1186,7 @@ def publicar_pipeline(
             conexao = abrir_conexao_controle()
             # Encerra a leitura anterior para enxergar o commit feito pelo Glue.
             conexao.commit()
-            registro_full, tabelas_vazias, tabelas_sem_leitura, resultados_full = consultar_auditoria_full(
+            registro_full, tabelas_vazias, tabelas_sem_leitura, resultados_full = medir_chamada("Auditoria do full", consultar_auditoria_full,
                 conexao, pipeline_id, configuracao,
             )
             if registro_full is None or registro_full[1] != "SUCCESS":
@@ -1227,7 +1230,7 @@ def publicar_pipeline(
                 )
             if len(tabelas_sem_leitura) > 0:
                 registrar_resultado(linhas, "GLUE_FULL", "WARNING", "Sem permissão de leitura: " + ", ".join(tabelas_sem_leitura) + ".")
-            quantidade_valida = validar_raws_do_full(
+            quantidade_valida = medir_chamada("Validação das tabelas RAW", validar_raws_do_full,
                 cliente_bigquery, configuracao["destination"], tabelas, selecao_full, resultados_full,
             )
             registrar_resultado(
@@ -1239,10 +1242,10 @@ def publicar_pipeline(
         if ultimo_full is None:
             registrar_resultado(linhas, "PIPELINE", "PENDING", "Full inicial ainda não validado; o despachante regional ignora este pipeline.")
             conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
-            retrato = retrato_controle(conexao, configuracao)
+            retrato = medir_chamada("Retrato do MySQL", retrato_controle, conexao, configuracao)
             conexao.close()
             conexao = None
-            versao = guardar_versao(
+            versao = medir_chamada("Gravação da release", guardar_versao,
                 sessao, configuracao, ambiente["TF_VAR_image_uri"],
                 caminho_glue.read_bytes(), arquivo_zip.read_bytes(),
                 pipeline_status="PENDING", controle=retrato,
@@ -1257,21 +1260,22 @@ def publicar_pipeline(
             conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
             entrada = json.dumps({"pipeline_id": pipeline_id, "mode": "INCREMENTAL"})
             stepfunctions = sessao.client("stepfunctions")
-            execucao = stepfunctions.start_execution(stateMachineArn=arn_fluxo_publicado, input=entrada)
-            inicio_espera = time.monotonic()
-            while True:
-                estado_fluxo = stepfunctions.describe_execution(executionArn=execucao["executionArn"])["status"]
-                if estado_fluxo in {"SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED"}:
-                    break
-                if time.monotonic() - inicio_espera > 7500:
-                    raise TimeoutError("Teste incremental não terminou no prazo.")
-                time.sleep(20)
-            if estado_fluxo != "SUCCEEDED":
-                registrar_falha_execucao(stepfunctions, execucao["executionArn"], "INCREMENTAL", linhas)
-                raise ValidacaoPublicacaoFalhou(
-                    f"Teste incremental terminou em {estado_fluxo}; pipeline permanece PENDING."
-                )
-            ignoradas = validar_execucao_incremental(stepfunctions, execucao["executionArn"], tabelas)
+            with medir_etapa("Step Functions incremental"):
+                execucao = stepfunctions.start_execution(stateMachineArn=arn_fluxo_publicado, input=entrada)
+                inicio_espera = time.monotonic()
+                while True:
+                    estado_fluxo = stepfunctions.describe_execution(executionArn=execucao["executionArn"])["status"]
+                    if estado_fluxo in {"SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED"}:
+                        break
+                    if time.monotonic() - inicio_espera > 7500:
+                        raise TimeoutError("Teste incremental não terminou no prazo.")
+                    time.sleep(20)
+                if estado_fluxo != "SUCCEEDED":
+                    registrar_falha_execucao(stepfunctions, execucao["executionArn"], "INCREMENTAL", linhas)
+                    raise ValidacaoPublicacaoFalhou(
+                        f"Teste incremental terminou em {estado_fluxo}; pipeline permanece PENDING."
+                    )
+            ignoradas = medir_chamada("Conferência do histórico incremental", validar_execucao_incremental, stepfunctions, execucao["executionArn"], pipeline_id)
             if len(ignoradas) > 0:
                 registrar_resultado(linhas, "INCREMENTAL", "WARNING", "Tabelas ignoradas por falta de leitura ou aguardando full: " + ", ".join(ignoradas))
             registrar_resultado(
@@ -1298,7 +1302,7 @@ def publicar_pipeline(
             registrar_resultado(linhas, "SCHEDULE", "PRESERVED", "Validação manual: cadastro desabilitado e agenda não habilitada.")
         elif estado_agenda_atual(sessao, configuracao) != "ENABLED":
             registrar_resultado(linhas, "TERRAFORM_REGIONAL", "RUNNING", "Habilitando a agenda regional após validação.")
-            aplicar_stack_regional(
+            medir_chamada("Aplicação da stack regional", aplicar_stack_regional,
                 configuracao, ambiente_regional, comando_regional,
                 imagem_regional_digest, "ENABLED",
             )
@@ -1307,10 +1311,10 @@ def publicar_pipeline(
             registrar_resultado(linhas, "SCHEDULE", "ENABLED", f"Agenda {nome_agenda_publicada} ativa em {regiao_aws} após validação.")
         conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
         conexao = abrir_conexao_controle()
-        retrato = retrato_controle(conexao, configuracao)
+        retrato = medir_chamada("Retrato do MySQL", retrato_controle, conexao, configuracao)
         conexao.close()
         conexao = None
-        versao = guardar_versao(
+        versao = medir_chamada("Gravação da release", guardar_versao,
             sessao, configuracao, ambiente["TF_VAR_image_uri"],
             caminho_glue.read_bytes(), arquivo_zip.read_bytes(),
             controle=retrato,
@@ -1327,7 +1331,7 @@ def publicar_pipeline(
                 if monitor_tentativa is not None:
                     monitor_tentativa.encerrar()
                 atualizar_tentativa(cliente_s3, bucket_dados, configuracao, tentativa, "FALHOU", "FAILED", estado_esperado=tentativa["status"])
-                recuperar_tentativa_confirmada(configuracao)
+                medir_chamada("Recuperação da publicação", recuperar_tentativa_confirmada, configuracao)
             except Exception as erro_recuperacao:
                 print(f"RECUPERACAO: PENDING — {type(erro_recuperacao).__name__}: {erro_recuperacao}", flush=True)
         raise
@@ -1634,31 +1638,19 @@ def validar_infraestrutura_regional(sessao, infraestrutura: dict, regiao_aws: st
         raise ValueError("Bucket de artefatos Glue deve estar na região escolhida.")
 
 
-def validar_execucao_incremental(cliente_stepfunctions, arn_execucao: str, tabelas: list[dict]) -> list[str]:
+def validar_execucao_incremental(cliente_stepfunctions, arn_execucao: str, pipeline_id: str) -> list[str]:
     execucao = cliente_stepfunctions.describe_execution(executionArn=arn_execucao)
+    entrada = json.loads(execucao.get("input") or "null")
     resultado = json.loads(execucao.get("output") or "null")
-    if isinstance(resultado, list) is False or len(resultado) == 0:
-        raise RuntimeError("Teste incremental concluiu sem selecionar o pipeline.")
-    ignoradas = resultado[0].get("skipped_permissions", []) + resultado[0].get("waiting_full", [])
-    esperadas = sum(1 for tabela in tabelas if tabela["incremental_status"] == "ELIGIBLE" and tabela["name"] not in ignoradas)
-    extraidas = 0
-    carregadas = 0
-    paginador = cliente_stepfunctions.get_paginator("get_execution_history")
-    for pagina in paginador.paginate(executionArn=arn_execucao):
-        for evento in pagina["events"]:
-            if evento["type"] != "TaskStateEntered":
-                continue
-            nome = evento["stateEnteredEventDetails"]["name"]
-            if nome == "Extrair":
-                extraidas += 1
-            if nome == "Carregar":
-                carregadas += 1
-    if extraidas != esperadas or carregadas != esperadas:
-        raise RuntimeError(
-            f"Teste incremental incompleto: {extraidas} extrações e {carregadas} cargas; "
-            f"esperadas {esperadas} por etapa."
-        )
-    return ignoradas
+    if (isinstance(entrada, dict) is False or entrada.get("pipeline_id") != pipeline_id
+            or entrada.get("mode") != "INCREMENTAL"
+            or isinstance(resultado, list) is False or len(resultado) != 1):
+        raise RuntimeError("Teste incremental concluiu sem selecionar o pipeline esperado.")
+    retorno = resultado[0]
+    if (execucao.get("status") != "SUCCEEDED" or isinstance(retorno, dict) is False
+            or retorno.get("status") != "SUCCESS" or retorno.get("released") is not True):
+        raise ValidacaoPublicacaoFalhou("Teste incremental não confirmou sucesso para o pipeline.")
+    return retorno.get("skipped_permissions", []) + retorno.get("waiting_full", [])
 
 
 def garantir_retencao_dados(cliente_s3, configuracao: dict) -> None:

@@ -7,16 +7,34 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from bifrost.motor.gerenciamento_implantacao_aws.tempos_publicacao import medir_etapa
+
 
 VARIAVEIS_EXTENSAS = ("pipeline_config_json", "pipeline_permissions_json")
 
 
 def executar_comando(comando, **opcoes):
-    return executar_com_arquivo(comando, subprocess.run, opcoes)
+    with medir_etapa(nome_etapa_terraform(comando)):
+        return executar_com_arquivo(comando, subprocess.run, opcoes)
 
 
 def consultar_comando(comando, **opcoes):
-    return executar_com_arquivo(comando, subprocess.check_output, opcoes)
+    with medir_etapa(nome_etapa_terraform(comando)):
+        return executar_com_arquivo(comando, subprocess.check_output, opcoes)
+
+
+def nome_etapa_terraform(comando) -> str:
+    escopo = "geral"
+    acao = "comando"
+    for argumento in comando[1:]:
+        if argumento.startswith("-chdir="):
+            modo = Path(argumento.removeprefix("-chdir=")).parent.name
+            if modo in {"pipeline", "regional", "shared"}:
+                escopo = modo
+        elif argumento in {"init", "plan", "apply", "import", "show", "state", "output", "validate"}:
+            acao = argumento
+            break
+    return f"Terraform {escopo} {acao}"
 
 
 def executar_com_arquivo(comando, executor, opcoes):
