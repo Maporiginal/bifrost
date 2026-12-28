@@ -25,6 +25,7 @@ DIRETORIO_RUNTIME = diretorio_runtime(DIRETORIO_PROJETO)
 TERRAFORM = executavel_terraform(DIRETORIO_PROJETO)
 TIPOS_PERMITIDOS = {
     "aws_ecr_repository", "aws_glue_connection", "aws_glue_job", "aws_iam_role",
+    "aws_ecr_repository_policy",
     "aws_iam_role_policy", "aws_iam_role_policy_attachment", "aws_lambda_function",
     "aws_s3_object", "aws_sfn_state_machine",
 }
@@ -153,6 +154,11 @@ def validar_mudancas_plano(mudancas: list, configuracao: dict) -> list[str]:
 def validar_pertencimento_recurso(tipo: str, atributos: dict, configuracao: dict) -> None:
     pipeline_id = configuracao["pipeline_id"]
     slug = pipeline_id.replace("_", "-")
+    if tipo == "aws_ecr_repository_policy":
+        esperado = f"bifrost-{slug}-runtime-{configuracao['environment']}"
+        if atributos.get("repository") != esperado:
+            raise ValueError("Plano tenta apagar política ECR de outro pipeline.")
+        return
     if tipo == "aws_s3_object":
         prefixo = f"bifrost/{configuracao['environment']}/{pipeline_id}/"
         if atributos.get("bucket") != configuracao["infrastructure"]["artifacts_bucket"]:

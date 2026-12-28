@@ -1098,7 +1098,7 @@ def publicar_pipeline(
         registrar_resultado(linhas, "TERRAFORM", "RUNNING", "Criando ou conferindo o repositório ECR.")
         conferir_propriedade(cliente_s3, bucket_dados, configuracao, tentativa)
         executar_comando(
-            comando_terraform + ["apply", "-no-color", "-auto-approve", "-input=false", "-target=aws_ecr_repository.runtime"],
+            comando_terraform + ["apply", "-no-color", "-auto-approve", "-input=false", "-target=aws_ecr_repository_policy.lambda_runtime"],
             check=True, env=ambiente,
         )
         ecr = sessao.client("ecr")

@@ -2,7 +2,7 @@ variable "step_role" { type = string }
 variable "lambda_role" { type = string }
 variable "glue_role" { type = string }
 variable "sns_topic_arn" {
-  type = string
+  type    = string
   default = ""
 }
 
@@ -61,6 +61,24 @@ resource "aws_ecr_repository" "runtime" {
   tags = { framework = "bifrost", pipeline = local.pipeline_id, environment = local.environment }
 }
 
+resource "aws_ecr_repository_policy" "lambda_runtime" {
+  repository = aws_ecr_repository.runtime.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "LambdaECRImageRetrievalPolicy"
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+      Condition = {
+        ArnLike = {
+          "aws:SourceArn" = "arn:aws:lambda:${local.config.aws_region}:${data.aws_caller_identity.current.account_id}:function:bifrost-${local.slug}-*-${local.environment}"
+        }
+      }
+    }]
+  })
+}
+
 resource "aws_s3_object" "glue_script" {
   bucket = local.assets_bucket
   key    = "bifrost/${local.environment}/${local.pipeline_id}/glue_entry.py"
@@ -76,6 +94,8 @@ resource "aws_s3_object" "runtime_zip" {
 }
 
 resource "aws_lambda_function" "extract" {
+  depends_on = [aws_ecr_repository_policy.lambda_runtime]
+
   count         = local.incremental ? 1 : 0
   function_name = "bifrost-${local.slug}-extract-incremental-${local.environment}"
   role          = data.aws_iam_role.lambda_shared.arn
@@ -94,6 +114,8 @@ resource "aws_lambda_function" "extract" {
 }
 
 resource "aws_lambda_function" "load" {
+  depends_on = [aws_ecr_repository_policy.lambda_runtime]
+
   count         = local.incremental ? 1 : 0
   function_name = "bifrost-${local.slug}-load-incremental-${local.environment}"
   role          = data.aws_iam_role.lambda_shared.arn
@@ -112,6 +134,8 @@ resource "aws_lambda_function" "load" {
 }
 
 resource "aws_lambda_function" "control" {
+  depends_on = [aws_ecr_repository_policy.lambda_runtime]
+
   function_name = "bifrost-${local.slug}-pipeline-control-${local.environment}"
   role          = data.aws_iam_role.lambda_shared.arn
   package_type  = "Image"
@@ -221,10 +245,10 @@ resource "aws_sfn_state_machine" "pipeline" {
               Type = "Pass", Next = "NotificarFullIndeterminado"
             }
             NotificarFullIndeterminado = {
-              Type = "Task", Resource = "arn:aws:states:::lambda:invoke"
+              Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
               Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "notify_full_failure", "execution.$" = "$$.Execution.Id", "state.$" = "$", status = "INDETERMINADO" } }
               ResultPath = null, Next = "FullIndeterminado"
-              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FullIndeterminado" }]
+              Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FullIndeterminado" }]
             }
             FullIndeterminado = {
               Type  = "Fail", Error = "GlueStatusUnknown"
@@ -234,7 +258,7 @@ resource "aws_sfn_state_machine" "pipeline" {
               Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
               Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish_full", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "full_request_id.$" = "$.full_request_id" } }
               ResultPath = "$.full_finish", Next = "ResultadoFull"
-              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "NotificarFullFalho" }]
+              Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "NotificarFullFalho" }]
             }
             ResultadoFull = {
               Type    = "Choice"
@@ -246,13 +270,13 @@ resource "aws_sfn_state_machine" "pipeline" {
               Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
               Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish_full", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "full_request_id.$" = "$.full_request_id" } }
               ResultPath = "$.full_finish", Next = "NotificarFullFalho"
-              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.release_error", Next = "NotificarFullFalho" }]
+              Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.release_error", Next = "NotificarFullFalho" }]
             }
             NotificarFullFalho = {
-              Type = "Task", Resource = "arn:aws:states:::lambda:invoke"
+              Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
               Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "notify_full_failure", "execution.$" = "$$.Execution.Id", "state.$" = "$" } }
               ResultPath = null, Next = "FullFalhou"
-              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FullFalhou" }]
+              Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FullFalhou" }]
             }
             FullFalhou = { Type = "Fail", Error = "FullFailed" }
             Tabelas = {
@@ -263,28 +287,28 @@ resource "aws_sfn_state_machine" "pipeline" {
                 StartAt         = "Extrair"
                 States = {
                   Extrair = {
-                    Type = "Task", Resource = "arn:aws:states:::lambda:invoke"
+                    Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
                     Parameters = { FunctionName = try(aws_lambda_function.extract[0].arn, aws_lambda_function.control.arn), "Payload.$" = "$" }
                     ResultPath = "$.extracao", Next = "Carregar"
-                    Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.erro", Next = "ErroExtracao" }]
+                    Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.erro", Next = "ErroExtracao" }]
                   }
                   Carregar = {
-                    Type = "Task", Resource = "arn:aws:states:::lambda:invoke"
+                    Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
                     Parameters = { FunctionName = try(aws_lambda_function.load[0].arn, aws_lambda_function.control.arn), "Payload.$" = "$.extracao.Payload" }
                     ResultPath = "$.carga", Next = "CargaConcluida"
-                    Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.erro", Next = "ErroCarga" }]
+                    Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.erro", Next = "ErroCarga" }]
                   }
                   CargaConcluida = { Type = "Pass", Parameters = { status = "SUCCESS", "table.$" = "$.table", "execution_id.$" = "$.execution_id", "result.$" = "$.carga.Payload" }, End = true }
-                  ErroExtracao = { Type = "Pass", Parameters = { status = "FAILED", stage = "EXTRACT", "table.$" = "$.table", "execution_id.$" = "$.execution_id", "error.$" = "$.erro" }, End = true }
-                  ErroCarga = { Type = "Pass", Parameters = { status = "FAILED", stage = "LOAD", "table.$" = "$.table", "execution_id.$" = "$.execution_id", "error.$" = "$.erro" }, End = true }
+                  ErroExtracao   = { Type = "Pass", Parameters = { status = "FAILED", stage = "EXTRACT", "table.$" = "$.table", "execution_id.$" = "$.execution_id", "error.$" = "$.erro" }, End = true }
+                  ErroCarga      = { Type = "Pass", Parameters = { status = "FAILED", stage = "LOAD", "table.$" = "$.table", "execution_id.$" = "$.execution_id", "error.$" = "$.erro" }, End = true }
                 }
               }
             }
-            ConcluirIncremental = { Type = "Task", Resource = "arn:aws:states:::lambda:invoke", Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "owner_execution_id.$" = "$.owner_execution_id", "run_started_at.$" = "$.run_started_at", "scheduled_at.$" = "$.scheduled_at", "skipped_permissions.$" = "$.skipped_permissions", "waiting_full.$" = "$.waiting_full", "results.$" = "$.results", succeeded = true } }, OutputPath = "$.Payload", Next = "ResultadoIncremental" }
+            ConcluirIncremental  = { Type = "Task", Resource = "arn:aws:states:::lambda:invoke", Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "owner_execution_id.$" = "$.owner_execution_id", "run_started_at.$" = "$.run_started_at", "scheduled_at.$" = "$.scheduled_at", "skipped_permissions.$" = "$.skipped_permissions", "waiting_full.$" = "$.waiting_full", "results.$" = "$.results", succeeded = true } }, OutputPath = "$.Payload", Next = "ResultadoIncremental" }
             ResultadoIncremental = { Type = "Choice", Choices = [{ Variable = "$.status", StringEquals = "SUCCESS", Next = "IncrementalConcluido" }], Default = "Falhar" }
             IncrementalConcluido = { Type = "Succeed" }
-            FalhaIncremental    = { Type = "Task", Resource = "arn:aws:states:::lambda:invoke", Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "owner_execution_id.$" = "$.owner_execution_id", "run_started_at.$" = "$.run_started_at", "scheduled_at.$" = "$.scheduled_at", "skipped_permissions.$" = "$.skipped_permissions", "waiting_full.$" = "$.waiting_full", "failure.$" = "$.failure", succeeded = false } }, Next = "Falhar" }
-            Falhar              = { Type = "Fail", Error = "IncrementalFailed" }
+            FalhaIncremental     = { Type = "Task", Resource = "arn:aws:states:::lambda:invoke", Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "owner_execution_id.$" = "$.owner_execution_id", "run_started_at.$" = "$.run_started_at", "scheduled_at.$" = "$.scheduled_at", "skipped_permissions.$" = "$.skipped_permissions", "waiting_full.$" = "$.waiting_full", "failure.$" = "$.failure", succeeded = false } }, Next = "Falhar" }
+            Falhar               = { Type = "Fail", Error = "IncrementalFailed" }
           }
         }
       }
