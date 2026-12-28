@@ -285,7 +285,7 @@ class FonteDados:
         parametros = None
         if coluna_watermark is not None:
             coluna = self._identificador_mysql(coluna_watermark)
-            consulta += f" WHERE {coluna} >= %s AND {coluna} < %s ORDER BY {coluna} ASC"
+            consulta += f" WHERE {coluna} >= %s AND {coluna} < %s"
             for atual in colunas:
                 if atual["name"] == coluna_watermark:
                     parametros = limites_consulta_utc(inicio, fim, self.tipo, atual, self.origem)

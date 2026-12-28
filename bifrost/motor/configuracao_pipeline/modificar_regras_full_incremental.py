@@ -58,7 +58,7 @@ def consultar_configuracao_s3(
         configuracao_publicada = json.loads(conteudo_json)
 
         return configuracao_publicada
-    
+
     except Exception as erro:
         raise RuntimeError(
             "Não foi possível carregar a configuração publicada no S3."
@@ -298,5 +298,3 @@ def retirar_tabelas_do_full(
             "A retirada deixaria o full sem tabelas selecionadas."
         )
     return configuracao_publicada
-
-    
