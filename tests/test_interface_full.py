@@ -37,6 +37,9 @@ class InterfaceFullTest(unittest.TestCase):
             ):
                 interface = InterfaceCadastro(janela)
                 self.assertEqual(interface.perfil_aws.get(), "Padrão do computador")
+                self.assertEqual(interface.modo_publicacao.get(), "Local")
+                interface.modo_publicacao.set("AWS — Remoto")
+                self.assertEqual(interface.modo_publicacao.get(), "AWS — Remoto")
                 self.assertIn("perfil-lab", interface.perfil_aws.cget("values"))
                 textos = [widget.cget("text") for widget in interface.formulario.winfo_children() if isinstance(widget, ctk.CTkLabel)]
                 for rotulo, valor in (("VPC", "vpc-exemplo"), ("Subnet", "subnet-exemplo"), ("Security group", "sg-exemplo"), ("Bucket de dados e releases", "dados-exemplo-us"), ("Bucket de artefatos Glue", "artefatos-exemplo")):

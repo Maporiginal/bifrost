@@ -14,3 +14,7 @@ Framework configurável de ingestão de PostgreSQL e MySQL para BigQuery. Na AWS
 - **Ocorrências** mostra o histórico de execução e permite salvar regras de tabelas em lote. Cada tabela pode ser **Incremental**, **Somente full** ou **Desativada**.
 
 Consulte [Como funciona](COMO_FUNCIONA.md) para detalhes sobre arquitetura, seleção de tabelas, sincronização entre MySQL e S3 e recuperação de releases.
+
+## Publicação remota opcional
+
+Na revisão, escolha **Local** ou **AWS — Remoto**. Consulte a [configuração do CodeBuild](infra/codebuild/README.md) antes do primeiro disparo.

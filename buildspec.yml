@@ -1,0 +1,14 @@
+version: 0.2
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      - python -m pip install -r dependencias/requirements.txt
+      - chmod +x .tools/terraform
+      - .tools/terraform version
+      - docker info >/dev/null
+      - docker buildx version
+  build:
+    commands:
+      - python -u -m bifrost.publicar_remoto

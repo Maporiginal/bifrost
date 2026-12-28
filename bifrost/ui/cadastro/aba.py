@@ -247,6 +247,12 @@ class Cadastro(Origem, SelecaoTabelas, RevisaoPublicacao):
         self.resumo.configure(state="disabled")
         self.status = ctk.CTkLabel(revisao, text="Aguardando cadastro", anchor="w")
         self.status.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 8))
+        modos = ctk.CTkFrame(revisao, fg_color="transparent")
+        modos.grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 10))
+        ctk.CTkLabel(modos, text="Modo de publicação").pack(anchor="w")
+        self.modo_publicacao = ctk.CTkSegmentedButton(modos, values=["Local", "AWS — Remoto"])
+        self.modo_publicacao.set("Local")
+        self.modo_publicacao.pack(anchor="w")
 
         botoes = ctk.CTkFrame(janela, fg_color="transparent")
         botoes.grid(row=3, column=0, sticky="ew", padx=26, pady=16)
@@ -265,7 +271,7 @@ class Cadastro(Origem, SelecaoTabelas, RevisaoPublicacao):
         )
         self.botao_pausar_legado.pack(side="left", padx=(0, 10))
         self.botao_publicar = ctk.CTkButton(
-            botoes, text="Publicar recursos AWS", command=self.publicar,
+            botoes, text="Publicar pipeline", command=self.publicar,
             state="disabled", fg_color="#15765b", hover_color="#0d5a45",
         )
         self.botao_publicar.pack(side="right")

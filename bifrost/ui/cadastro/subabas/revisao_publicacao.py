@@ -1,5 +1,6 @@
 """Interface de RevisaoPublicacao."""
 
+from bifrost.motor.gerenciamento_implantacao_aws import publicacao_remota
 from bifrost.ambiente import rede
 from bifrost.ambiente import resumo_publico
 from bifrost.ambiente import validar_conta_aws
@@ -363,12 +364,16 @@ class RevisaoPublicacao:
             configuracao_salva = json.loads(self.caminho_revisado.read_text(encoding="utf-8"))
             for campo in (
                 "pipeline_id", "environment", "execution_mode", "aws_region",
-                "source", "destination", "schedule", "infrastructure", "incremental_selection",
+                "source", "full", "destination", "schedule", "infrastructure", "incremental_selection",
             ):
                 if configuracao_atual.get(campo) != configuracao_salva.get(campo):
                     raise ValueError("O formulário mudou. Revise e salve antes de publicar.")
         except (KeyError, ValueError) as erro:
             messagebox.showerror("Publicação bloqueada", str(erro), parent=self.janela)
+            return
+        remoto = self.modo_publicacao.get() == "AWS — Remoto"
+        if remoto and getattr(self, "diario_troca", None) is not None:
+            messagebox.showerror("Troca de legado", "Use o modo local para concluir a troca com gatilhos pausados.", parent=self.janela)
             return
         if configuracao_salva["environment"] == "prod":
             resposta = self.escolher_modo_publicacao_producao(configuracao_salva)
@@ -398,6 +403,11 @@ class RevisaoPublicacao:
         self.resumo.insert("end", f"Log salvo em: {self.caminho_log_publicacao}\n\n")
         self.resumo.configure(state="disabled")
         caminho = self.caminho_revisado
+        if remoto:
+            threading.Thread(
+                target=self.executar_remota, args=(configuracao_salva, opcao_full), daemon=True
+            ).start()
+            return
         threading.Thread(
             target=self.executar_publicacao, args=(caminho, opcao_full), daemon=True
         ).start()
@@ -434,6 +444,31 @@ class RevisaoPublicacao:
         janela.grab_set()
         self.janela.wait_window(janela)
         return escolha["valor"]
+
+    def executar_remota(self, configuracao, full):
+        identificador = None
+
+        def imprimir(linha):
+            self.janela.after(0, self.registrar_linha, linha)
+
+        try:
+            sessao, identificador = publicacao_remota.iniciar(configuracao, full)
+            imprimir(f"CodeBuild aceitou {identificador} em {sessao.region_name}. Pode fechar o Bifrost.\n")
+            resultado = publicacao_remota.acompanhar(sessao, identificador, imprimir)
+            mensagem = f"Publicação falhou no CodeBuild ({resultado}). Confira {identificador} antes de repetir."
+            if resultado == "SUCCEEDED":
+                mensagem = f"Publicação remota concluída. CodeBuild {identificador}."
+        except Exception as erro:
+            detalhe = type(erro).__name__
+            if isinstance(erro, ValueError):
+                detalhe = str(erro)
+            if isinstance(erro, ClientError):
+                detalhe = erro.response["Error"]["Code"]
+            mensagem = f"Disparo remoto sem confirmação ({detalhe}). Confira o CodeBuild antes de repetir."
+            if identificador:
+                mensagem = f"Monitoramento interrompido ({detalhe}). Consulte {identificador} no CodeBuild."
+            imprimir(mensagem + "\n")
+        self.janela.after(0, self.finalizar_publicacao, mensagem)
 
     def executar_publicacao(
         self, caminho: Path, opcao_full: str, adotar_existentes: bool = False,

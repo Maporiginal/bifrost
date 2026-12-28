@@ -1,0 +1,18 @@
+# Publicador remoto
+
+A interface continua em Local por padrão. Em AWS — Remoto, o perfil selecionado envia o cadastro revisado e a opção de full a um objeto exclusivo em bifrost/candidatos/AMBIENTE/UUID.json. O aplicativo confere conta, projeto, ambiente e bucket antes do envio. O CodeBuild confere o SHA-256 e chama o mesmo main.py --publish. A configuração publicada da release só é alterada pelo motor habitual.
+
+## Preparação única por ambiente
+
+1. Use Linux x86-64 e a instalação local com .venv e .tools/terraform para executar `bash scripts/pacote_codebuild.sh` na raiz. Revise dist/publicador.zip e gere-o novamente ao atualizar o código do motor. O pacote inclui o Terraform Linux, os templates e o código. Não inclua cadastros, .env ou credenciais.
+2. Configure um estado Terraform próprio por ambiente em infra/codebuild, separado do estado dos pipelines. Use a região do IAM compartilhado como região do CodeBuild. Prepare dois buckets privados nessa região, um para código confiável, outro para candidatos, com criptografia, bloqueio de acesso público e expiração de candidatos após o prazo de auditoria. Permita escrita do código apenas ao administrador da infraestrutura.
+3. Forneça as variáveis ambiente, bucket_codigo, bucket_candidatos, papel_publicador (ARN), vpc_id, subnets, security_groups e configuracao. Em configuracao use um mapa de strings com as referências do .env.example do motor, incluindo SOURCE_CATALOG em JSON compacto, sem AWS_REGION, AWS_ACCOUNT_ID, perfil local nem BIFROST_CODEBUILD_*. A região vem do projeto e a conta do Terraform. Use somente nomes/ARNs de segredos. Valores em texto simples ficam visíveis no projeto e no estado.
+4. Use uma role exclusiva por ambiente com confiança em codebuild.amazonaws.com restrita ao projeto e conta. Conceda acesso aos objetos de código, leitura dos candidatos do ambiente, logs, interfaces de rede, secrets autorizados e permissões de implantação do publicador, incluindo PassRole restrito aos papéis aprovados. Valide rotas para controle e origens nas regiões necessárias, saída HTTPS via NAT para APIs AWS, Google, PyPI, Docker e Terraform. Docker usa modo privilegiado. Restrinja StartBuild a operadores de implantação confiáveis, pois a API permite substituir comandos e parâmetros. Não conceda a usuários de consulta.
+5. Opcionalmente defina topico_resultado com ARN de SNS na região do CodeBuild e autorize events.amazonaws.com a publicar no tópico. O EventBridge informa o status terminal do build, inclusive timeout. O SNS dos pipelines continua independente.
+6. Revise init, validate e plan antes de aplicar a infraestrutura. Configure localmente as quatro variáveis BIFROST_CODEBUILD_* do .env.example com os projetos implantados e o bucket de candidatos. O perfil local precisa de sts:GetCallerIdentity, s3:PutObject no prefixo, codebuild:BatchGetProjects, StartBuild, BatchGetBuilds e logs:GetLogEvents. Use o projeto dev primeiro.
+
+## Operação
+
+Revise e salve o cadastro, escolha AWS — Remoto e confirme com ou sem full. Aguarde o identificador do CodeBuild antes de fechar o aplicativo. Ao fechar, o monitor local para. Consulte o ID no CodeBuild e os logs no CloudWatch. Se perder a conexão durante o envio, confira o histórico antes de repetir. O projeto aceita um build simultâneo. Não rode publicações locais ou de outros projetos concorrendo pelo mesmo IAM.
+
+O modo dev também realiza deploy real. Recuperação, adoção e troca com gatilhos legados pausados exigem revisão local. Em falhas, confirme o estado real da release e dos recursos. O encerramento do contêiner não garante rollback. Para o piloto, valide o full, incremental, watermarks, release e notificações em dev antes de habilitar produção.
