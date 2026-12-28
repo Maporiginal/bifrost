@@ -290,7 +290,7 @@ class TestFullReserva(unittest.TestCase):
             with self.assertRaises(full.FullFalhou) as erro:
                 full.executar_full(configuracao, "pedido")
         self.assertIn("sem lock reservado", str(erro.exception))
-        self.assertEqual([chamada[0] for chamada in trilha.mock_calls], ["rollback", "alerta", "fechar"])
+        self.assertEqual([chamada[0] for chamada in trilha.mock_calls], ["rollback", "fechar"])
         self.assertEqual(trilha.mock_calls[0], call.rollback())
         self.assertEqual(trilha.mock_calls[-1], call.fechar())
 
@@ -304,7 +304,7 @@ class TestFullReserva(unittest.TestCase):
         conexao.rollback.assert_called_once_with()
         conexao.close.assert_called_once_with()
         iniciar.assert_not_called()
-        alerta.assert_called_once()
+        alerta.assert_not_called()
 
     def test_lease_expirado_nao_inicia_execucao(self):
         conexao = MagicMock()

@@ -57,9 +57,18 @@ class InterfaceFullTest(unittest.TestCase):
             interface.tabelas_descobertas = [
                 {"name": "primeira", "columns": [], "readable": True},
                 {"name": "segunda", "columns": [], "readable": True},
+                {"name": "bloqueada", "columns": [], "readable": False},
             ]
             interface.mostrar_tabelas({})
             self.assertEqual(set(interface.linhas_full), {"primeira", "segunda"})
+            linha_bloqueada = next(
+                widget for widget in interface.painel_full.winfo_children()
+                if isinstance(widget, ctk.CTkFrame)
+            )
+            caixa, aviso = linha_bloqueada.winfo_children()
+            self.assertEqual(caixa.cget("state"), "disabled")
+            self.assertEqual(caixa.get(), 0)
+            self.assertIn("Sem permissão de leitura", aviso.cget("text"))
             interface.marcar_tabelas_full(False)
             self.assertFalse(interface.linhas_full["primeira"].get())
             self.assertFalse(interface.linhas_full["segunda"].get())
@@ -68,6 +77,7 @@ class InterfaceFullTest(unittest.TestCase):
             self.assertFalse(interface.linhas_full["segunda"].get())
             interface.marcar_tabelas_full(True)
             self.assertTrue(interface.linhas_full["segunda"].get())
+            self.assertEqual(caixa.get(), 0)
         finally:
             for tarefa in janela.tk.splitlist(janela.tk.call("after", "info")):
                 janela.tk.call("after", "cancel", tarefa)

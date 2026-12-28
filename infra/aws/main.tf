@@ -218,25 +218,41 @@ resource "aws_sfn_state_machine" "pipeline" {
               Default = "ConsultaFullIndeterminada"
             }
             ConsultaFullIndeterminada = {
+              Type = "Pass", Next = "NotificarFullIndeterminado"
+            }
+            NotificarFullIndeterminado = {
+              Type = "Task", Resource = "arn:aws:states:::lambda:invoke"
+              Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "notify_full_failure", "execution.$" = "$$.Execution.Id", "state.$" = "$", status = "INDETERMINADO" } }
+              ResultPath = null, Next = "FullIndeterminado"
+              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FullIndeterminado" }]
+            }
+            FullIndeterminado = {
               Type  = "Fail", Error = "GlueStatusUnknown"
               Cause = "Estado do Glue desconhecido; lock full preservado para impedir incremental concorrente."
             }
             LiberarFull = {
               Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
               Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish_full", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "full_request_id.$" = "$.full_request_id" } }
-              OutputPath = "$.Payload"
-              Next       = "ResultadoFull"
+              ResultPath = "$.full_finish", Next = "ResultadoFull"
+              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "NotificarFullFalho" }]
             }
             ResultadoFull = {
               Type    = "Choice"
-              Choices = [{ Variable = "$.status", StringEquals = "SUCCESS", Next = "FullConcluido" }]
-              Default = "FullFalhou"
+              Choices = [{ Variable = "$.full_finish.Payload.status", StringEquals = "SUCCESS", Next = "FullConcluido" }]
+              Default = "NotificarFullFalho"
             }
-            FullConcluido = { Type = "Succeed" }
+            FullConcluido = { Type = "Succeed", OutputPath = "$.full_finish.Payload" }
             LiberarFullFalho = {
               Type       = "Task", Resource = "arn:aws:states:::lambda:invoke"
               Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "finish_full", "pipeline_id.$" = "$.pipeline_id", "environment.$" = "$.environment", "full_request_id.$" = "$.full_request_id" } }
-              Next       = "FullFalhou"
+              ResultPath = "$.full_finish", Next = "NotificarFullFalho"
+              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.release_error", Next = "NotificarFullFalho" }]
+            }
+            NotificarFullFalho = {
+              Type = "Task", Resource = "arn:aws:states:::lambda:invoke"
+              Parameters = { FunctionName = aws_lambda_function.control.arn, Payload = { action = "notify_full_failure", "execution.$" = "$$.Execution.Id", "state.$" = "$" } }
+              ResultPath = null, Next = "FullFalhou"
+              Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FullFalhou" }]
             }
             FullFalhou = { Type = "Fail", Error = "FullFailed" }
             Tabelas = {

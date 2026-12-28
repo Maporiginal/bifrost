@@ -65,6 +65,15 @@ def executar_full(configuracao: dict, pedido_full: str) -> dict:
         divergencias_contagem = []
         resultados_tabelas = {}
         atualizar_catalogo_full(conexao_controle, configuracao)
+        pendentes = configuracao.get("pendencias_incrementais_full", [])
+        if pendentes:
+            with conexao_controle.cursor() as cursor:
+                cursor.execute(
+                    "INSERT INTO tb_bifrost_auditoria_evento (execution_id, event_type, message, details, occurred_at) "
+                    "VALUES (%s, 'FULL_PENDING_DECISIONS', 'Tabelas aguardando decisão incremental', %s, UTC_TIMESTAMP(6))",
+                    (id_execucao, json.dumps(pendentes, ensure_ascii=False)),
+                )
+            conexao_controle.commit()
         maximo_tabelas = preparar_tabelas_full(configuracao)
         executor = ThreadPoolExecutor(max_workers=maximo_tabelas, thread_name_prefix="bifrost-full")
         tarefas = agendar_tabelas_full(executor, configuracao, pedido_full, cliente_bigquery, cliente_s3, inicio_full)
@@ -229,7 +238,8 @@ def executar_full(configuracao: dict, pedido_full: str) -> dict:
         if status == "SUCCESS":
             registrar_ultimo_full(conexao_controle, configuracao, inicio_full)
         finalizar_execucao(conexao_controle, id_execucao, status)
-        if status != "SUCCESS" or len(tabelas_vazias) > 0 or len(tabelas_sem_leitura) > 0 or len(divergencias_contagem) > 0:
+        if status == "SUCCESS" and (tabelas_vazias or tabelas_sem_leitura or divergencias_contagem
+                                    or configuracao.get("pendencias_incrementais_full")):
             enviar_resumo_full(
                 configuracao, pedido_full, status, tabelas_falhas, tabelas_vazias, tabelas_sem_leitura, divergencias_contagem,
             )
@@ -253,11 +263,6 @@ def executar_full(configuracao: dict, pedido_full: str) -> dict:
         conexao_controle.rollback()
         if id_execucao is not None:
             finalizar_execucao(conexao_controle, id_execucao, "FAILED", type(erro).__name__)
-        enviar_resumo_full(
-            configuracao, pedido_full, "FAILED",
-            [{"table": "<estrutural>", "status": "FAILED",
-              "cause": resumir_falha(erro, "<estrutural>")}],
-        )
         raise FullFalhou(str(erro)) from erro
     finally:
         if executor is not None:
@@ -335,7 +340,7 @@ def atualizar_catalogo_full(conexao_controle, configuracao: dict) -> None:
         fonte = FonteDados(origem, ler_secret(origem["secret_name"], origem["secret_region"]))
         atuais = fonte.descobrir_tabelas(permitir_vazio=True)
         atuais = fonte.complementar_tabelas_ocultas(atuais, configuracao["tables"])
-        configuracao["tables"], _pendentes = preparar_catalogo(conexao_controle, configuracao, atuais)
+        configuracao["tables"], configuracao["pendencias_incrementais_full"] = preparar_catalogo(conexao_controle, configuracao, atuais)
         conexao_controle.commit()
 
 
@@ -546,9 +551,14 @@ def enviar_resumo_full(
         for divergencia in divergencias_contagem:
             linhas.append(f"- {divergencia['table']}: origem={divergencia['source_rows']}, Parquet={divergencia['parquet_rows']}, diferença={divergencia['difference']} ({divergencia['percent']:.4f}%; margem={divergencia['tolerance_percent']}%)")
         linhas.append("A margem não comprova igualdade por chave e pode aceitar linhas faltantes.")
+    pendentes = configuracao.get("pendencias_incrementais_full", [])
+    if pendentes:
+        linhas.append("\nTabelas aguardando decisão incremental:")
+        for tabela in pendentes:
+            linhas.append(f"- {tabela['table']} ({', '.join(tabela['columns'])})")
     mensagem = "\n".join(linhas)
     tipo_aviso = status
-    if status == "SUCCESS" and (len(tabelas_vazias or []) > 0 or len(tabelas_sem_leitura or []) > 0 or len(divergencias_contagem or []) > 0):
+    if status == "SUCCESS" and (len(tabelas_vazias or []) > 0 or len(tabelas_sem_leitura or []) > 0 or len(divergencias_contagem or []) > 0 or pendentes):
         tipo_aviso = "WARNING"
     try:
         boto3.client("sns", region_name=topico.split(":")[3]).publish(

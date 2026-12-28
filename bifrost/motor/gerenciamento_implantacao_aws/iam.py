@@ -39,6 +39,8 @@ def sincronizar_papeis_compartilhados(
 ) -> dict[str, str]:
     if configuracao_candidata is not None:
         ambiente_iam = configuracao_candidata.get("environment", ambiente_iam)
+    if ambiente_iam == "prod" and os.environ.get("TF_VAR_sns_topic_arn", "").strip() == "":
+        raise ValueError("Configure TF_VAR_sns_topic_arn antes de sincronizar o IAM de produção.")
     chave_estado = CHAVE_ESTADO
     if ambiente_iam == "dev":
         chave_estado = "bifrost/dev/infraestrutura/compartilhado/iam/terraform.tfstate"

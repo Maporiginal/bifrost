@@ -29,6 +29,9 @@ def lambda_handler(evento: dict, contexto) -> dict:
 
 
 def processar_evento(evento: dict, contexto) -> dict:
+    if evento.get("action") == "notify_full_failure":
+        notificar_falha_full(evento["execution"], evento["state"], evento.get("status"))
+        return {"notified": True}
     configuracao_local = carregar_configuracao()
     conexao = abrir_controle(configuracao_local, limitar_operacao=True)
     try:
@@ -236,8 +239,8 @@ def processar_evento(evento: dict, contexto) -> dict:
             conexao.commit()
             conexao.close()
             conexao = None
-            if len(pendentes) > 0 or len(invalidas) > 0:
-                enviar_aviso_configuracao(configuracao, proprietario, pendentes, invalidas)
+            if len(invalidas) > 0:
+                enviar_aviso_configuracao(configuracao, proprietario, [], invalidas)
             conexao = abrir_controle(configuracao_local, limitar_operacao=True)
             for pendente in pendentes:
                 registrar_tabela_execucao(
@@ -346,7 +349,7 @@ def adquirir_reserva_full(conexao, evento: dict) -> dict:
 def finalizar_reserva_full(conexao, evento: dict) -> dict:
     with conexao.cursor() as cursor:
         cursor.execute(
-            "SELECT status FROM tb_bifrost_auditoria_resultado WHERE execution_id = %s "
+            "SELECT status, id FROM tb_bifrost_auditoria_resultado WHERE execution_id = %s "
             "AND pipeline_id = %s AND environment = %s",
             (evento["full_request_id"], evento["pipeline_id"], evento["environment"]),
         )
@@ -363,6 +366,24 @@ def finalizar_reserva_full(conexao, evento: dict) -> dict:
                 "WHERE execution_id = %s",
                 (evento["full_request_id"],),
             )
+        falhas = []
+        pendentes = []
+        if registro_full is not None and status_full != "SUCCESS":
+            cursor.execute(
+                "SELECT table_name, error_message FROM tb_bifrost_auditoria_resultado "
+                "WHERE parent_execution_id = %s AND status = 'FAILED' ORDER BY table_name LIMIT 30",
+                (registro_full[1],),
+            )
+            falhas = [{"table": tabela, "cause": str(causa or "")[:500]} for tabela, causa in cursor.fetchall()]
+            cursor.execute(
+                "SELECT details FROM tb_bifrost_auditoria_evento "
+                "WHERE execution_id = %s AND event_type = 'FULL_PENDING_DECISIONS' ORDER BY id DESC LIMIT 1",
+                (registro_full[1],),
+            )
+            registro_pendencias = cursor.fetchone()
+            if registro_pendencias and registro_pendencias[0]:
+                pendentes = json.loads(registro_pendencias[0])
+
         cursor.execute(
             "UPDATE tb_bifrost_controle_pipeline SET block_incremental = FALSE, full_request_id = NULL, "
             "full_request_lease_until = NULL, lease_until = UTC_TIMESTAMP(6), "
@@ -374,7 +395,12 @@ def finalizar_reserva_full(conexao, evento: dict) -> dict:
             conexao.rollback()
             raise RuntimeError("Reserva full não foi liberada; conferir proprietário do lock.")
     conexao.commit()
-    return {"released": True, "status": status_full}
+    resultado = {"released": True, "status": status_full}
+    if falhas:
+        resultado["failures"] = falhas
+    if pendentes:
+        resultado["pending_decisions"] = pendentes
+    return resultado
 
 
 
@@ -479,17 +505,69 @@ def registrar_finalizacao_incremental(conexao, evento: dict, pipeline_id: str, a
             )
 
 
+def detalhe_falha(erro: dict) -> str:
+    causa = erro.get("Cause", "")
+    if isinstance(causa, str):
+        try:
+            corpo = json.loads(causa)
+        except ValueError:
+            corpo = None
+        if isinstance(corpo, dict):
+            causa = corpo.get("errorMessage", erro.get("Error", ""))
+    return str(causa).split("\n", 1)[0][:500]
+
+
+def notificar_falha_full(execucao: str, estado: dict, status: str | None) -> None:
+    job = estado.get("glue_status", {}).get("JobRun", {})
+    auditoria = estado.get("full_finish", {}).get("Payload", {})
+    estado_glue = job.get("JobRunState")
+    if status is None:
+        if estado_glue is not None and estado_glue != "SUCCEEDED":
+            status = estado_glue
+        else:
+            status = auditoria.get("status", "FAILED")
+    causa = job.get("ErrorMessage") or detalhe_falha(estado.get("error", {}))
+    if status == "TIMEOUT" and not causa:
+        causa = "Glue atingiu o limite de execução."
+    mensagem = (
+        f"Pipeline: {estado.get('pipeline_id')}\nAmbiente: {estado.get('environment')}"
+        f"\nExecução: {execucao}\nResultado: {status}"
+        f"\nGlue: {job.get('Id') or estado.get('glue_result', {}).get('JobRunId') or 'não iniciado'}"
+        f"\nTimeout (min): {job.get('Timeout', 'não informado')}\nCausa: {causa or 'consulte a auditoria e o CloudWatch'}"
+    )
+    for falha in auditoria.get("failures", []):
+        mensagem += f"\n- {falha['table']}: {falha['cause']}"
+    pendentes = auditoria.get("pending_decisions", [])
+    if pendentes:
+        mensagem += "\nTabelas aguardando decisão incremental:"
+        for tabela in pendentes:
+            mensagem += f"\n- {tabela['table']} ({', '.join(tabela['columns'])})"
+    logging.error("%s", mensagem[:20000])
+    topico = os.environ.get("SNS_ARN", "")
+    if topico:
+        try:
+            boto3.client("sns", region_name=topico.split(":")[3]).publish(
+                TopicArn=topico, Subject=f"[BIFROST][{estado.get('environment')}][ERRO] FULL",
+                Message=mensagem[:20000],
+            )
+        except Exception:
+            logging.exception("Falha ao publicar resumo de erro full no SNS.")
+
+
 def enviar_resumo_falhas_incrementais(pipeline_id: str, ambiente: str, proprietario: str, falhas: list[dict]) -> None:
     topico = os.environ.get("SNS_ARN", "")
-    if topico == "":
-        logging.info("Alertas SNS desativados; resumo de falhas mantido na auditoria.")
-        return
     linhas = [f"Pipeline: {pipeline_id}", f"Ambiente: {ambiente}",
               f"Execução: {proprietario}", "Resultado: FAILED", "Tabelas com falha:"]
     for falha in falhas:
         erro = falha.get("error", {})
-        linhas.append(f"- {falha.get('table', 'desconhecida')}: {falha.get('stage', 'UNKNOWN')} — {erro.get('Error', 'Unknown')} — execução: {falha.get('execution_id', 'desconhecida')}")
+        causa = detalhe_falha(erro)
+        linhas.append(f"- {falha.get('table', 'desconhecida')}: {falha.get('stage', 'UNKNOWN')} — {erro.get('Error', 'Unknown')} — {causa} — execução: {falha.get('execution_id', 'desconhecida')}")
     linhas.append("Detalhes técnicos: histórico da Step Functions e CloudWatch Logs.")
+    if falhas:
+        logging.error("%s", "\n".join(linhas)[:20000])
+    if topico == "":
+        logging.info("Alertas SNS desativados; resumo de falhas mantido na auditoria.")
+        return
     try:
         boto3.client("sns", region_name=topico.split(":")[3]).publish(
             TopicArn=topico, Subject=f"[BIFROST][{ambiente}][ERRO] INCREMENTAL",

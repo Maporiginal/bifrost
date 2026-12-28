@@ -94,7 +94,8 @@ class TestResumoFalhasIncrementais(unittest.TestCase):
     def test_finalizacao_full_running_registra_falha_antes_de_liberar(self):
         conexao = MagicMock()
         cursor = conexao.cursor.return_value.__enter__.return_value
-        cursor.fetchone.return_value = ("RUNNING",)
+        cursor.fetchone.side_effect = [("RUNNING", 123), None]
+        cursor.fetchall.return_value = []
         cursor.rowcount = 1
         evento = {"action": "finish_full", "pipeline_id": "piloto", "environment": "dev", "full_request_id": "pedido"}
         with patch.object(controle, "carregar_configuracao", return_value={"environment": "dev"}), patch.object(controle, "abrir_controle", return_value=conexao):
@@ -103,7 +104,7 @@ class TestResumoFalhasIncrementais(unittest.TestCase):
         comandos = [chamada.args[0] for chamada in cursor.execute.call_args_list]
         self.assertIn("SELECT status", comandos[0])
         self.assertIn("Full interrompido antes do Glue", comandos[1])
-        self.assertIn("block_incremental = FALSE", comandos[2])
+        self.assertIn("block_incremental = FALSE", comandos[-1])
         conexao.commit.assert_called_once_with()
 
     def test_falha_no_resumo_s3_nao_reverte_finalizacao_incremental(self):

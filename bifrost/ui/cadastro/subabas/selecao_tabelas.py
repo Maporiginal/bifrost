@@ -186,6 +186,15 @@ class SelecaoTabelas:
         self.linhas_full = {}
         for tabela_full in sorted(self.tabelas_descobertas, key=lambda atual: atual["name"].lower()):
             nome_full = tabela_full["name"]
+            if tabela_full.get("readable") is False:
+                linha = ctk.CTkFrame(self.painel_full, fg_color="transparent")
+                linha.pack(fill="x", padx=6, pady=2)
+                ctk.CTkCheckBox(linha, text=nome_full, state="disabled").pack(side="left")
+                ctk.CTkLabel(
+                    linha, text="Sem permissão de leitura na origem.",
+                    text_color="#f0a050", wraplength=180, justify="left",
+                ).pack(side="left", padx=8)
+                continue
             selecionada = self.selecao_full_salva is None or nome_full in self.selecao_full_salva
             variavel = BooleanVar(value=selecionada)
             self.linhas_full[nome_full] = variavel

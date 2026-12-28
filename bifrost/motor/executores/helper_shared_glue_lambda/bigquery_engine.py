@@ -101,10 +101,16 @@ def validar_contrato(cliente, raw: str, colunas: list[dict], adicionar: bool) ->
     return contrato
 
 
-def expressao_origem(nome: str, tipo: str) -> str:
+def expressao_origem(nome: str, tipo: str, raw: str = "") -> str:
     coluna = f"s.{identificador(nome)}"
     if tipo == "JSON":
-        return f"PARSE_JSON(CAST({coluna} AS STRING), wide_number_mode=>'exact')"
+        modo = "exact"
+        if (raw, nome) in {
+            ("allugator-main.v2_allu_backoffice_prd.analysis_engine_runs", "payload"),
+            ("allugator-main.v2_allu_backoffice_prd.analysistransactions", "metadata"),
+        }:
+            modo = "round"
+        return f"PARSE_JSON(CAST({coluna} AS STRING), wide_number_mode=>'{modo}')"
     if tipo == "BYTES":
         return f"FROM_BASE64(CAST({coluna} AS STRING))"
     if tipo == "DATETIME":
@@ -120,7 +126,7 @@ def sql_full(raw: str, staging: str, colunas: list[dict], contrato: dict[str, st
     campos = []
     for coluna in colunas:
         nome = coluna["name"]
-        campos.append(f"{expressao_origem(nome, contrato[nome])} AS {identificador(nome)}")
+        campos.append(f"{expressao_origem(nome, contrato[nome], raw)} AS {identificador(nome)}")
     return f"CREATE OR REPLACE TABLE `{raw}` AS SELECT {', '.join(campos)} FROM `{staging}` s"
 
 
@@ -145,16 +151,16 @@ def sql_incremental(
         raise RuntimeError("Coluna de criação só permite incremental de inserções.")
     particao = ", ".join(identificador(chave) for chave in chaves_primarias)
     condicao = " AND ".join(
-        f"t.{identificador(chave)} = {expressao_origem(chave, contrato[chave])}"
+        f"t.{identificador(chave)} = {expressao_origem(chave, contrato[chave], raw)}"
         for chave in chaves_primarias
     )
     atualizacoes = ", ".join(
-        f"t.{identificador(nome)} = {expressao_origem(nome, contrato[nome])}"
+        f"t.{identificador(nome)} = {expressao_origem(nome, contrato[nome], raw)}"
         for nome, coluna in colunas_por_nome.items() if nome not in chaves_primarias
     )
     nomes = ", ".join(identificador(nome) for nome in colunas_por_nome)
     valores = ", ".join(
-        expressao_origem(nome, contrato[nome]) for nome in colunas_por_nome
+        expressao_origem(nome, contrato[nome], raw) for nome in colunas_por_nome
     )
     clausula_atualizacao = ""
     if capacidade == "INSERT_UPDATE":
