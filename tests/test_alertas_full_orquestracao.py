@@ -44,11 +44,12 @@ class TestAlertasFullOrquestracao(unittest.TestCase):
                 controle.enviar_resumo_falhas_incrementais("backoffice", "prod", "ciclo-1", [falha])
         self.assertIn("BOOL → INT64", cliente.return_value.publish.call_args.kwargs["Message"])
 
-    def test_arredondamento_json_limitado_ao_destino_e_coluna(self):
-        colunas = [{"name": "payload"}, {"name": "outro"}]
-        contrato = {"payload": "JSON", "outro": "JSON"}
-        sql = sql_full("allugator-main.v2_allu_backoffice_prd.analysis_engine_runs", "staging", colunas, contrato)
-        self.assertIn("s.`payload` AS STRING), wide_number_mode=>'round'", sql)
-        self.assertIn("s.`outro` AS STRING), wide_number_mode=>'exact'", sql)
-        sql = sql_full("outro_projeto.v2_allu_backoffice_prd.analysis_engine_runs", "staging", colunas, contrato)
-        self.assertNotIn("wide_number_mode=>'round'", sql)
+    def test_json_tenta_conversao_exata_antes_do_arredondamento(self):
+        colunas = [{"name": "dados"}]
+        contrato = {"dados": "JSON"}
+        sql = sql_full("projeto.dataset.tabela", "staging", colunas, contrato)
+        self.assertIn(
+            "COALESCE(SAFE.PARSE_JSON(CAST(s.`dados` AS STRING), wide_number_mode=>'exact'), "
+            "PARSE_JSON(CAST(s.`dados` AS STRING), wide_number_mode=>'round'))",
+            sql,
+        )

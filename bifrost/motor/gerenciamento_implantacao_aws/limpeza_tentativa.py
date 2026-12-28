@@ -24,6 +24,10 @@ def conferir_recursos_da_tentativa(sessao, configuracao: dict, conta: str) -> di
     atributos = atributos_por_endereco(estado)
     enderecos = enderecos_terraform(configuracao, conta)
     enderecos_esperados = {endereco["address"] for endereco in enderecos}
+    politica_ecr = "aws_ecr_repository_policy.lambda_runtime"
+    enderecos_esperados.add(politica_ecr)
+    if politica_ecr in atributos:
+        remover.validar_pertencimento_recurso("aws_ecr_repository_policy", atributos[politica_ecr], configuracao)
     desconhecidos = set(atributos) - enderecos_esperados
     if len(desconhecidos) > 0:
         raise RuntimeError("O estado contém recursos inesperados; limpeza bloqueada: " + ", ".join(sorted(desconhecidos)))
@@ -69,6 +73,7 @@ def limpar_primeira_tentativa(sessao, configuracao: dict, tentativa: dict, valid
     if inventario["estado_existe"] is True:
         resumo, ambiente, plano = remover.preparar_plano(configuracao, permitir_parcial=True)
         enderecos = {endereco["address"] for endereco in enderecos_terraform(configuracao, conta)}
+        enderecos.add("aws_ecr_repository_policy.lambda_runtime")
         if set(resumo["recursos_terraform"]).issubset(enderecos) is False:
             raise RuntimeError("O plano de limpeza contém recursos inesperados.")
         if validar_proprietario is not None:
