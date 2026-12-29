@@ -4,6 +4,24 @@ from bifrost.motor.executores.helper_shared_glue_lambda.bigquery_engine import i
 
 
 class TestBigQueryEngine(unittest.TestCase):
+    def test_schema_staging_preserva_arrays_e_transporta_decimais_e_json_como_texto(self):
+        from bifrost.motor.executores.helper_shared_glue_lambda.common import schema_bigquery
+
+        for udt, tipo in [("_text", "STRING"), ("_int4", "INT64"), ("_bool", "BOOL"), ("_date", "DATE")]:
+            with self.subTest(udt=udt):
+                campo, = schema_bigquery([{"name": "valores", "type": "ARRAY", "udt_name": udt}])
+                self.assertEqual((campo.field_type, campo.mode), (tipo, "REPEATED"))
+
+        campos = schema_bigquery([
+            {"name": "dados", "type": "json"},
+            {"name": "valor", "type": "decimal", "numeric_scale": 9},
+            {"name": "taxa", "type": "numeric", "numeric_scale": 10},
+            {"name": "id", "type": "integer"},
+        ])
+        self.assertEqual([campo.field_type for campo in campos], ["STRING", "STRING", "STRING", "INT64"])
+        for campo in campos:
+            self.assertEqual(campo.mode, "NULLABLE")
+
     def test_sql_incremental_chave_composta_exato(self):
         colunas = [{"name": "id"}, {"name": "tenant"}, {"name": "updated_at"}]
         contrato = {"id": "INT64", "tenant": "STRING", "updated_at": "TIMESTAMP"}

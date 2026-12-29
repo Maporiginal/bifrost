@@ -12,7 +12,7 @@ import boto3
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
-from bifrost.motor.executores.helper_shared_glue_lambda.bigquery_engine import sql_full, tipo_raw, tipo_staging as tipo_staging, validar_contrato as validar_contrato
+from bifrost.motor.executores.helper_shared_glue_lambda.bigquery_engine import criar_campo_bigquery, sql_full, tipo_raw, tipo_staging as tipo_staging, validar_contrato as validar_contrato
 from bifrost.motor.executores.glue.spark_full import contar_bigquery, processar_tabela_spark
 from bifrost.motor.executores.helper_shared_glue_lambda.common import (
     abrir_bigquery, abrir_controle, abrir_origem, carregar_parquet as carregar_parquet, chave_dados as chave_dados,
@@ -464,10 +464,12 @@ def tratar_origem_vazia(
     except NotFound:
         tabela_raw = None
     if tabela_raw is None:
-        esquema = [
-            bigquery.SchemaField(coluna["name"], tipo_raw(coluna))
-            for coluna in colunas_atuais
-        ]
+        esquema = []
+        for coluna in colunas_atuais:
+            nome_coluna = coluna["name"]
+            tipo_coluna = tipo_raw(coluna)
+            campo = criar_campo_bigquery(nome_coluna, tipo_coluna)
+            esquema.append(campo)
         cliente_bigquery.create_table(bigquery.Table(raw, schema=esquema))
         acao_raw = "CREATED_EMPTY"
         linhas_raw = 0

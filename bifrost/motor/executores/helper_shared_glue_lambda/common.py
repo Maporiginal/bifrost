@@ -243,15 +243,13 @@ def linhas_para_arrow(colunas: list[dict], nomes: list[str], registros: list[tup
 
 
 def schema_bigquery(colunas: list[dict]) -> list:
-    from bifrost.motor.executores.helper_shared_glue_lambda.bigquery_engine import tipo_staging
+    from bifrost.motor.executores.helper_shared_glue_lambda.bigquery_engine import criar_campo_bigquery, tipo_staging
 
     campos = []
     for coluna in colunas:
-        tipo = tipo_staging(coluna)
-        if tipo.startswith("ARRAY<"):
-            campos.append(bigquery.SchemaField(coluna["name"], tipo[6:-1], mode="REPEATED"))
-        else:
-            campos.append(bigquery.SchemaField(coluna["name"], tipo))
+        tipo_coluna = tipo_staging(coluna)
+        campo = criar_campo_bigquery(coluna["name"], tipo_coluna)
+        campos.append(campo)
     return campos
 
 

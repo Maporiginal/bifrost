@@ -6,6 +6,33 @@ from bifrost.motor.executores.glue import full
 
 
 class TestFullReserva(unittest.TestCase):
+    def test_origem_vazia_cria_raw_com_array_e_tipos_definitivos(self):
+        cliente = MagicMock()
+        cliente.get_table.side_effect = full.NotFound("RAW ausente")
+        tabela = {"name": "pedidos", "incremental_status": "INELIGIBLE"}
+        colunas = [
+            {"name": "tags", "type": "ARRAY", "udt_name": "_text"},
+            {"name": "dados", "type": "jsonb"},
+            {"name": "valor", "type": "decimal", "numeric_scale": 9},
+            {"name": "taxa", "type": "numeric", "numeric_scale": 10},
+        ]
+        resultado = full.tratar_origem_vazia(
+            MagicMock(), {}, tabela, "projeto.raw.pedidos", colunas,
+            cliente, datetime.now(timezone.utc), "pedido",
+        )
+        self.assertEqual(resultado["raw_action"], "CREATED_EMPTY")
+        cliente.create_table.assert_called_once()
+        esquema = cliente.create_table.call_args.args[0].to_api_repr()["schema"]["fields"]
+        campos = []
+        for campo in esquema:
+            campos.append((campo["name"], campo["type"], campo["mode"]))
+        self.assertEqual(campos, [
+            ("tags", "STRING", "REPEATED"),
+            ("dados", "JSON", "NULLABLE"),
+            ("valor", "NUMERIC", "NULLABLE"),
+            ("taxa", "BIGNUMERIC", "NULLABLE"),
+        ])
+
     def test_origem_vazia_preserva_raw_e_watermark_existentes(self):
         conexao = MagicMock()
         conexao.cursor.return_value.__enter__.return_value.fetchone.return_value = (datetime(2026, 1, 1),)

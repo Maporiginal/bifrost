@@ -3,6 +3,7 @@
 import re
 
 from google.api_core.exceptions import NotFound
+from google.cloud import bigquery
 from bifrost.motor.executores.helper_shared_glue_lambda.politica_incremental import tipo_coluna_temporal
 from bifrost.motor.executores.helper_shared_glue_lambda.tipos_estruturados import tipo_array_postgres
 
@@ -54,6 +55,15 @@ def tipo_staging(coluna: dict) -> str:
     if tipo in {"JSON", "NUMERIC", "BIGNUMERIC"}:
         return "STRING"
     return tipo
+
+
+def criar_campo_bigquery(nome_coluna: str, tipo_coluna: str) -> bigquery.SchemaField:
+    """Traduz o tipo SQL do motor para o formato da API de tabelas."""
+    if tipo_coluna.startswith("ARRAY<"):
+        tipo_elemento = tipo_coluna[6:-1]
+        return bigquery.SchemaField(nome_coluna, tipo_elemento, mode="REPEATED")
+
+    return bigquery.SchemaField(nome_coluna, tipo_coluna)
 
 
 def identificador(nome: str) -> str:

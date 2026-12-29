@@ -1,6 +1,8 @@
 # Bifrost
 
 Framework configurável de ingestão de PostgreSQL e MySQL para BigQuery. Na AWS, Step Functions orquestra as cargas full no Glue e as incrementais em Lambda. O MySQL de controle registra execuções e watermarks.
+[Como o Bifrost trata os tipos na staging e na RAW](docs/datatypes_bigquery.md)
+
 
 ## Começar
 
