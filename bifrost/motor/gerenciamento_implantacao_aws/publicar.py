@@ -90,7 +90,7 @@ class AdocaoNecessaria(RuntimeError):
 
 
 def main() -> int:
-    argumentos = argparse.ArgumentParser(description="Publica o piloto de ingestão em dev.")
+    argumentos = argparse.ArgumentParser()
     argumentos.add_argument("configuracao", type=Path)
     argumentos.add_argument("--full", choices=("sim", "nao"), required=True)
     argumentos.add_argument("--adotar-existentes", action="store_true")
