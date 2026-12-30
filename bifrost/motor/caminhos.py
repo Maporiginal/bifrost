@@ -7,18 +7,17 @@ import shutil
 import sys
 from pathlib import Path
 
-from bifrost.ambiente import DIRETORIO_ESTADO, RAIZ
+from bifrost.ambiente import RAIZ
 from bifrost.motor.configuracao_pipeline.catalogo import normalizar_catalogo as normalizar_catalogo
 
 
 def preparar_diretorio_projeto() -> Path:
-    raiz = RAIZ
-    pasta = DIRETORIO_ESTADO / "configs"
+    pasta = RAIZ / "configs"
     pasta.mkdir(parents=True, exist_ok=True)
     catalogo = pasta / "origens.json"
     if catalogo.exists() is False:
         catalogo.write_text('{"sources": {}}', encoding="utf-8")
-    return raiz
+    return RAIZ
 
 
 def diretorio_runtime(diretorio_projeto: Path) -> Path:
